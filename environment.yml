@@ -1,0 +1,9 @@
+name: gradus
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+# Install from the repository root after creation:
+# conda run -n gradus python -m pip install -e '.[dev]'
+# Keeping the editable path out of this file makes creation independent of cwd.

@@ -9,33 +9,37 @@ build/
 dist/
 *.egg-info/
 reference_code/
-research/piano_difficulty/evaluation_scores/ad_hoc/*
-!research/piano_difficulty/evaluation_scores/ad_hoc/README.md
-research/piano_difficulty/external/ScoreAnalyzer
+data/evaluation/ad_hoc/*
+!data/evaluation/ad_hoc/README.md
+external/ScoreAnalyzer
 literature/papers/*
 !literature/papers/README.md
 # Local machine-specific dataset roots - never commit real paths
-research/piano_difficulty/.local/*
-!research/piano_difficulty/.local/datasets.example.toml
-!research/piano_difficulty/.local/README.md
+.local/*
+!.local/datasets.example.toml
+!.local/README.md
 # Bulk generated artifacts - do not commit timestamped or dataset export bulk directories
-research/piano_difficulty/tests/artifacts/yan2023/dataset_exports/*
-research/piano_difficulty/tests/artifacts/difficulty_clustering/runs/*
-research/piano_difficulty/tests/artifacts/difficulty_dynamics/learned_piece_trial/*
-research/piano_difficulty/tests/artifacts/difficulty_dynamics/previews/
-research/piano_difficulty/tests/artifacts/difficulty_prediction/comparisons/*
-research/piano_difficulty/tests/artifacts/difficulty_prediction/oktav/*
-research/piano_difficulty/tests/artifacts/difficulty_prediction/oktav_henle_9bin/*
-research/piano_difficulty/tests/artifacts/oktav_dataset/*
-research/piano_difficulty/tests/artifacts/**/20[0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z*
-tests/artifacts/**/20[0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z*
-tests/artifacts/yan2023/dataset_exports/*
-tests/artifacts/difficulty_*/runs/*
-tests/artifacts/difficulty_*/comparisons/*
+artifacts/yan2023/dataset_exports/*
+artifacts/difficulty_clustering/runs/*
+artifacts/difficulty_dynamics/learned_piece_trial/*
+artifacts/difficulty_dynamics/previews/
+artifacts/difficulty_prediction/comparisons/*
+artifacts/difficulty_prediction/oktav/*
+artifacts/difficulty_prediction/oktav_henle_9bin/*
+artifacts/oktav_dataset/*
+artifacts/**/20[0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z*
+artifacts/**/20[0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z*
+artifacts/yan2023/dataset_exports/*
+artifacts/difficulty_*/runs/*
+artifacts/difficulty_*/comparisons/*
 
 # Generated local demo artifacts can exceed GitHub's 100 MB file limit.
 # Keep demo source scores, scripts, and docs tracked; regenerate artifacts locally.
-research/learning_support/ceo_demo/artifacts/**
-research/learning_support/david_demo/artifacts/**
-!research/learning_support/ceo_demo/artifacts/**/.gitkeep
-!research/learning_support/david_demo/artifacts/**/.gitkeep
+archive/learning_support/ceo_demo/artifacts/**
+archive/learning_support/david_demo/artifacts/**
+!archive/learning_support/ceo_demo/artifacts/**/.gitkeep
+!archive/learning_support/david_demo/artifacts/**/.gitkeep
+
+# Repository-local generated runs and disposable intermediates
+artifacts/runs/
+artifacts/_scratch/

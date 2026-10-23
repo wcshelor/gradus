@@ -1,32 +1,38 @@
-# AGENTS
+# Working agreement
 
-Repository-wide working rules:
+Gradus is a thesis repository containing one active Python package plus research
+experiments, literature and historical evidence. Follow the user's requested role:
+design and review by default; implement when explicitly asked.
 
-- Treat this repository as the umbrella for the master's thesis, not as a
-  single deployable application.
-- Keep the established difficulty-analysis project inside
-  `research/piano_difficulty/`.
-- Follow `research/piano_difficulty/AGENTS.md` for all work inside that
-  subproject.
-- Keep early learning-support work in `research/learning_support/` until a
-  stable reusable boundary has been demonstrated.
-- Use `research/shared/` only for material that is already used by multiple
-  research areas; do not move speculative abstractions there.
-- Treat `brainstorm/` and `prompts/` as exploratory material, not as accepted
-  requirements or validated pedagogical claims.
-- Keep literature metadata, reading lists, and original notes in `literature/`.
-  Store local paper files under `literature/papers/`; do not commit copyrighted
-  material without a license that permits redistribution.
-- Use stable IDs from the theme and tag registries when cataloging literature.
-  Assign only metadata supported by the source, and preserve provenance for
-  sources found through searches.
-- Keep repository-wide decisions in `docs/` and implementation-specific
-  documentation with the research area it describes.
-- Keep generated evidence with the research area that produced it.
-- Do not commit participant-identifiable data, company secrets, credentials,
-  or score material that cannot legally be redistributed.
-- Prefer small, explicit research experiments over prematurely fixing the
-  thesis to one model, interface, generation method, or learner workflow.
-- If a research area becomes independently deployable or requires a different
-  privacy, ownership, or licensing boundary, document that boundary before
-  considering a separate repository.
+## Ownership
+
+- Active reusable software belongs in `src/gradus/`.
+- Score understanding belongs in `src/gradus/score_understanding/`. It produces
+  MusicalObject occurrences, MusicalPassages and PracticeUnits. PracticeChunk is
+  historical; only its payload-reading compatibility remains in active models.
+- Difficulty analysis is a capability, not the umbrella project name.
+- Experimental harnesses and dataset loops belong in `experiments/`; verification
+  belongs in `tests/`; executable repository workflows belong in `scripts/`.
+- Generated outputs, including previews and manual review pages, must stay in
+  the Gradus repository under `artifacts/`. Use `artifacts/runs/` for ad hoc runs
+  and `artifacts/_scratch/` for disposable intermediate and pytest files. Do not
+  use system temporary directories for project outputs.
+- Reference scores and provenance belong in `data/scores/`; corpus manifests and
+  labels belong in `data/evaluation/`. Resolve machine-specific corpus roots via
+  `.local/datasets.toml` or `GRADUS_*` configuration. Do not copy entire corpora.
+- `archive/` is historical, not architectural authority. Preserve source,
+  evidence and provenance there; keep its application suites out of default tests.
+- Never modify `external/` reference implementations to make native tests pass.
+- Keep current maps consistent in README, scoped AGENTS and docs when ownership
+  changes. See `docs/repository_structure.md` and `docs/repository_migration.md`.
+
+## Research and implementation discipline
+
+Preserve exact score timing, event and occurrence identities, uncertainty and
+supporting evidence. Objects and selections may overlap and cross barlines.
+Do not infer fingerings or exact physical motion. Keep analysis independent of
+advice generation. Small explicit experiments precede architectural commitments.
+Do not commit restricted scores, credentials or participant-identifiable data.
+Keep literature metadata and notes in `literature/`; exploratory ideas are not
+accepted requirements. Preserve pre-existing working-tree edits. No unsolicited
+commits, uploads or external messages.

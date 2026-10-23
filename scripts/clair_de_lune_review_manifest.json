@@ -1,0 +1,13 @@
+{
+  "source_score": "data/scores/reference/debussy_clair-de-lune.musicxml",
+  "source_label": "clair_de_lune",
+  "spans": [
+    {"measures": "15-16", "output_dir": "artifacts/score_understanding/reviews/clair_de_lune_15_16", "flagged": "15,16"},
+    {"measures": "21-22", "output_dir": "artifacts/score_understanding/reviews/clair_de_lune_21_22", "flagged": "21,22"},
+    {"measures": "25-26", "output_dir": "artifacts/score_understanding/reviews/clair_de_lune_25_26", "flagged": "25,26"},
+    {"measures": "27-28", "output_dir": "artifacts/score_understanding/reviews/clair_de_lune_27_28", "flagged": "27,28"},
+    {"measures": "31-32", "output_dir": "artifacts/score_understanding/reviews/clair_de_lune_31_32", "flagged": "31,32"},
+    {"measures": "58-62", "output_dir": "artifacts/score_understanding/reviews/clair_de_lune_58_62", "flagged": "58,59,60,61,62"}
+  ],
+  "notes": "Regenerate via: PYTHONPATH=./src python scripts/review_score_understanding.py --manifest scripts/clair_de_lune_review_manifest.json  OR loop over CLAIR_DE_LUNE_REVIEW_SPANS in review_score_understanding.py"
+}

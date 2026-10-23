@@ -82,17 +82,22 @@ data-handling decisions before implementation with those data.
 
 ## Current concrete program
 
-The active implementation lane is currently the semantic-token and
-practice-chunk work under `research/piano_difficulty/`. Use
-[`research/piano_difficulty/docs/current_practice_chunking.md`](../research/piano_difficulty/docs/current_practice_chunking.md)
-to distinguish current Clair de Lune practice-chunk artifacts from older demo
-or learning-support history.
+The active implementation is `src/gradus/score_understanding/`: deterministic
+musical extraction produces MusicalObject occurrences, components,
+MusicalPassages and PracticeUnits with evidence and uncertainty. PracticeChunk
+is retired. Musical structure and practice selection are related representations,
+not a compulsory single-parent hierarchy. See
+[current score understanding](analysis/current_practice_chunking.md) and
+[repository ownership](repository_structure.md).
 
-The repository-wide execution direction is recorded in
-[the three-area learning-support plan](Task_list_2026-09-05_flexible_piano_learning_support.md).
-It supersedes the earlier assumption that all learning-support work must wait
-for difficulty consolidation or begin at a difficulty hotspot. LS-01 through
-LS-11 are now implemented and pending lead/human review.
+The multi-level evidence foundation is the next architectural experiment. It
+should expose musical understanding at different resolutions without constraining
+objects to barlines or making advice generation the purpose of every analysis.
+Difficulty analysis remains an independent capability in `gradus`.
+
+The [three-area plan](Task_list_2026-09-05_flexible_piano_learning_support.md)
+records historical sequencing. Its LS-01–LS-11 implementations are archived;
+they do not define the current software architecture.
 
 Consolidating the analyzer remains a bounded component milestone: one supported
 score should yield an inspectable factor overview, factor peaks, and candidate
@@ -100,17 +105,17 @@ high-demand sections through one public workflow. Its acceptance is not acceptan
 of the whole learning assistant. Semantic experiments may use a user-selected
 region and existing score contracts without requiring a difficulty ranking.
 
-The first completed learning-support slice is maintained under
-`research/learning_support/`. It demonstrates exact user-selected passage
-selection, optional learner context, one pitch-transition observation family,
-one grounded text-only aid, a deterministic interaction harness, a multi-visit
-synthetic history, and technical evaluation. It is intentionally narrow:
-pedagogical effectiveness is unproven, no real learner data has been collected,
-and no product integration is claimed.
+The first completed learning-support slice under `archive/learning_support/`
+is now retired historical prototype work. It demonstrated exact user-selected
+passage selection, optional learner context, one pitch-transition observation
+family, one grounded text-only aid, a deterministic interaction harness, a
+multi-visit synthetic history, and technical evaluation. It should not influence
+current musical-object or practice-unit interpretation.
 
 The David walkthrough prototype remains useful historical/presentation context
 for the older hotspot-demo lane. It should not be treated as the current
-semantic extraction or practice-chunk evidence path. The broader
-`passage_practice/` program still contains plans for event attribution,
-semantic diagnosis, deterministic transformations, and generated exercises; not
-every planned component must appear in the final thesis or product.
+semantic extraction or current evidence path. The broader
+`passage_practice/` still contains archival plans for event attribution,
+semantic diagnosis, deterministic transformations, and generated exercises.
+Treat those plans as retired unless a task explicitly asks for historical
+comparison.
