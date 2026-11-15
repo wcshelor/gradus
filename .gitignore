@@ -17,6 +17,7 @@ literature/papers/*
 # Local machine-specific dataset roots - never commit real paths
 .local/*
 !.local/datasets.example.toml
+!.local/llm.toml.example
 !.local/README.md
 # Bulk generated artifacts - do not commit timestamped or dataset export bulk directories
 artifacts/yan2023/dataset_exports/*

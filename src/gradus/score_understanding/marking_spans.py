@@ -16,6 +16,9 @@ class MarkingSpan:
     stop_source_id: str
     start_event_ids: tuple[str, ...]
     stop_event_ids: tuple[str, ...]
+    stop_staff: int | None = None
+    start_hand: str | None = None
+    stop_hand: str | None = None
 
     def to_dict(self):
         return {**self.__dict__, "start": str(self.start), "stop": str(self.stop)}
@@ -55,7 +58,22 @@ def build_marking_spans(events, score=None):
                 if number in continued:
                     continue
                 key = (kind, number, record.staff, record.voice)
-                candidates = active.pop(key, [])
+                pair_key = key
+                candidates = active.get(key, [])
+                if not candidates:
+                    cross_staff = [(candidate_key, active[candidate_key])
+                                   for candidate_key in active
+                                   if candidate_key[0] == kind and candidate_key[1] == number
+                                   and candidate_key[2] != record.staff
+                                   and candidate_key[3] == record.voice
+                                   and active[candidate_key]]
+                    total = sum(len(items) for _, items in cross_staff)
+                    if total == 1:
+                        pair_key, candidates = cross_staff[0]
+                    elif total > 1:
+                        diagnostics.append(f"marking_ambiguous_cross_staff_stop:{key}:{source_id}")
+                        continue
+                candidates = active.pop(pair_key, [])
                 if len(candidates) != 1:
                     diagnostics.append(f"marking_unmatched_or_ambiguous_stop:{key}:{source_id}")
                     continue
@@ -63,9 +81,10 @@ def build_marking_spans(events, score=None):
                 if len(mapped) != 1 or len(first_mapped) != 1:
                     diagnostics.append(f"marking_unresolved_endpoint:{key}:{first_id}:{source_id}")
                     continue
-                spans.append(MarkingSpan(kind, number, record.staff, record.voice,
+                spans.append(MarkingSpan(kind, number, first.staff, first.voice,
                                          first.onset, record.onset, first_id, source_id,
-                                         first_mapped, mapped))
+                                         first_mapped, mapped, stop_staff=record.staff,
+                                         start_hand=first.hand, stop_hand=record.hand))
             for number in starts:
                 if number in continued:
                     continue

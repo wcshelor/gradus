@@ -49,6 +49,23 @@ Instruction sentence.
 - Components in span: ...
 - Top components: ...
 
+## Candidate practice progressions (two-object pilot)
+<!-- Kept separate from score-derived instruction/evidence; only summarize strategies for target object families. -->
+
+### Chord transition / landing
+- Detected instances and whether the departure is supported: ...
+1. Landing chord alone; optionally reduce to outer notes or top note.
+2. Source chord into landing chord slowly, with preparation time.
+3. Restore pulse and rhythm; gradually reduce extra pauses.
+4. Restore the surrounding passage and intended tempo.
+
+### Arpeggio-like figure
+- Detected instances: ... (if none, mark the progression as a pilot proposal only).
+1. Group using phrase, direction, and clear pattern-break cues; treat large jumps as possible boundaries.
+2. Practice groups slowly and evenly.
+3. Optionally use dotted or swung rhythms for precision, then return to even rhythm.
+4. Reconnect groups and restore context and tempo.
+
 <details>
 <summary>Raw object/component evidence</summary>
 

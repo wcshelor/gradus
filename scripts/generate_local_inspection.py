@@ -34,6 +34,7 @@ except ModuleNotFoundError:
 
 from gradus.io.musicxml import load_musicxml_document  # noqa: E402
 from gradus.normalize.converters import build_score_ir  # noqa: E402
+from gradus.pedagogy.object_practice import render_object_practice_progressions  # noqa: E402
 from gradus.score_understanding import build_semantic_bundle  # noqa: E402
 from gradus.score_understanding.local_inspection import (  # noqa: E402
     build_local_inspection,
@@ -85,6 +86,9 @@ def run(source: str | Path, measures: str, output: str | Path, flagged: str | No
         max_instruction_units=max_units,
     )
     md = render_markdown(inspection)
+    md += "\n" + render_object_practice_progressions(
+        inspection.raw_evidence.get("musical_objects", []), a, b
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(md, encoding="utf-8")
     # Write sibling machine-readable JSON for full raw evidence (readable-first Markdown truncation)

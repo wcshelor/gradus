@@ -124,6 +124,9 @@ def select_region(
         clefs=[c for c in score.clefs if c.measure_index in indices],
         onset_groups=[*group_onsets(logical), *group_onsets_by_hand(logical)],
         diagnostics=list(score.diagnostics),
+        selected_part_id=score.selected_part_id,
+        selected_part_name=score.selected_part_name,
+        grouping_written_notes=list(score.grouping_written_notes or score.written_notes),
     )
 
 

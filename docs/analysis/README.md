@@ -2,10 +2,27 @@
 
 Current entry points:
 
+- [Audit resolution, 2026-11-03](audit_resolution_2026-11-03.md): per-observation fixes, concrete regressions and remaining limits.
+
+- [Musical-part detection policy](semantic_detection_policy.md): implemented
+  continuity, role, grouping, arrival and pedal rules, with verification and limits.
+
+- [Semantic review synthesis](semantic_review_synthesis.md): code causes,
+  policy/representation gaps and a proposed general direction across examples.
+
+- [Semantic review observations](semantic_review_observations.md): ongoing user
+  listening/score feedback and provisional cross-example hypotheses.
+
+- [Object notation remaining implementation work](isolated_object_notation_plan.md):
+  active fidelity and verification follow-up after implementation review.
+
 - [Current score understanding](current_practice_chunking.md): runtime ownership,
   evidence and reference reviews.
 - [Musical passages and practice units](practice_chunks.md): taxonomy, native
   subdivision and compatibility details.
+- [MusicalObject notation](object_notation.md):
+  current audit report links, full source measures with red object notes, SVG caching
+  and verification. Isolated-note review is retired; retained only for diagnostics.
 - [Difficulty architecture](architecture.md), [analysis overview](overview.md),
   [research lanes](analysis_lanes.md), and [roadmap](roadmap.md).
 
@@ -19,3 +36,5 @@ working rules preserve research history. Repository-wide ownership is defined in
 Runtime is `src/gradus`; experiments are `experiments`; test verification is
 `tests`; generated evidence is `artifacts`. No new difficulty-named umbrella
 package or duplicate learning-support semantic layer should be introduced.
+
+- [Presentation series](presentation_groups.md): bounded, expandable review groups; exact children and source-score previews remain inspectable.

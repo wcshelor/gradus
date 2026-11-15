@@ -1836,23 +1836,305 @@ function toggleHidden() {{
 
 
 
-def _build_native_html(source_label, a, b, events, passages, units, passage_snippets, unit_snippets, full_snippet, diagnostics):
-    """Render native selections directly; no legacy chunk objects or hierarchy."""
+def _score_time_label(time, events):
+    """Locate an exact boundary using known measure anchors, never note attacks."""
+    time = Fraction(str(time))
+    anchors = [e for e in events if e.beat is not None
+               and e.onset - Fraction(str(e.beat)) <= time]
+    if not anchors:
+        return "measure/beat unavailable"
+    anchor = max(anchors, key=lambda e: e.onset - Fraction(str(e.beat)))
+    offset = time - anchor.onset + Fraction(str(anchor.beat))
+    unit = Fraction(1)
+    if anchor.time_signature:
+        numerator, denominator = map(int, anchor.time_signature.split("/"))
+        duration = Fraction(numerator * 4, denominator)
+        if offset > duration:
+            return "measure/beat unavailable"
+        unit = Fraction(12 if numerator >= 6 and numerator % 3 == 0 else 4, denominator)
+        if offset == duration:
+            return f"m.{anchor.measure_number}, beat {offset / unit + 1} (end of measure)"
+    beat = offset / unit + 1
+    whole, remainder = divmod(beat.numerator, beat.denominator)
+    label = str(whole) if not remainder else f"{whole} {remainder}/{beat.denominator}"
+    return f"m.{anchor.measure_number}, beat {label}"
+
+
+def _record_time_range(item, events):
+    return f"{_score_time_label(item.start_onset, events)} → {_score_time_label(item.end_onset, events)}"
+
+
+def _report_designation(obj):
+    """Presentation taxonomy; keep serialized extraction identities unchanged."""
+    from gradus.score_understanding.models import OBJECT_CATEGORY
+    category = OBJECT_CATEGORY.get(obj.object_id, obj.category)
+    if obj.object_id == "single_hand_multi_voice_texture":
+        category = "texture"
+    if category == "deprecated_physical":
+        return "unsupported_physical"
+    if category == "texture" or obj.object_id in {"polyrhythm", "hand_alternation", "contrary_rhythmic_layers", "articulation_contrast_between_hands", "balance_between_voices", "legato_with_detached_accompaniment"}:
+        return "musical_relationship"
+    if category in {"rhythmic_trait", "expressive"}:
+        return "object_attribute"
+    return "musical_object"
+
+
+def _presentation_order(groups, individuals):
+    """Groups first, largest exact note coverage first; stable span/location tie breaks."""
+    entries = list(groups) + list(individuals)
+    def key(entry):
+        grouped = hasattr(entry, 'child_occurrence_ids')
+        count = len(entry.child_occurrence_ids) if grouped else 1
+        notes = len(entry.primary_event_ids) if grouped else len(entry.constituent_event_ids)
+        identity = entry.group_id if grouped else entry.occurrence_id
+        return (0 if grouped else 1, -notes, -(entry.end_onset-entry.start_onset),
+                -count, entry.start_onset, identity)
+    return sorted(entries, key=key)
+
+
+def _presentation_markdown(objects, events, components=(), passages=()):
+    from experiments.score_understanding.presentation import build_review_groups, root_review_groups
+    unique = {o.occurrence_id: o for o in objects if _report_designation(o) == 'musical_object'}
+    groups = build_review_groups(list(unique.values()), events, passages)
+    by_group = {g.group_id: g for g in groups}
+    grouped = {oid for g in groups for oid in g.child_occurrence_ids}
+    roots = root_review_groups(groups)
+    lines = ['## Musical overview — primary view', '',
+             '_Largest source groups and series appear first; components are shown underneath. '
+             'Source slurs are grouping evidence, not proof of phrase interpretation. Clipped spans retain their source identity._', '']
+    def child_lines(obj):
+        details = [f'- **{obj.label}** (`{obj.object_id}`) · {_record_time_range(obj, events)} · `{obj.occurrence_id}` · conf {float(obj.confidence):.2f}',
+                   f'  - Caveats: {", ".join(obj.caveats) or "none"}']
+        local_components = [c for c in components if c.parent_occurrence_id == obj.occurrence_id]
+        if local_components:
+            details += ['', '<details>', '<summary>Components and evidence</summary>', '']
+            for c in local_components:
+                details.append(f'- {c.label} · `{c.component_id}` · {len(c.evidence_event_ids)} evidence events')
+            details += ['', '</details>', '']
+        return details
+    def group_lines(group, depth=0):
+        heading = '#' * min(3+depth, 6)
+        output = [f'{heading} Group: {group.label}', '',
+                  f'- **Group selection** · {_record_time_range(group, events)} · `{group.group_id}`',
+                  f'  - Grouping basis: {group.basis}.', '']
+        if group.source_evidence.get('clipped'):
+            output += [f'Clipped source span: {group.source_evidence["source_start_id"]} → {group.source_evidence["source_stop_id"]}.', '']
+        output += ['#' * min(4+depth, 6) + ' Components', '']
+        covered = set()
+        for index, identity in enumerate(group.child_occurrence_ids, 1):
+            if identity in by_group:
+                child = by_group[identity]
+                covered.update(child.primary_event_ids)
+                output += group_lines(child, depth+1)
+            elif identity in unique:
+                obj = unique[identity]
+                covered.update(obj.constituent_event_ids)
+                output += ['#' * min(5+depth, 6) + f' Component {index}: {obj.label}', ''] + child_lines(obj) + ['']
+        remaining = [eid for eid in group.primary_event_ids if eid not in covered]
+        if remaining:
+            output += ['- Additional source-note members: ' + ', '.join(f'`{eid}`' for eid in remaining), '']
+        return output
+    entries = _presentation_order(roots, [o for o in unique.values() if o.occurrence_id not in grouped])
+    for entry in entries:
+        if hasattr(entry, 'child_occurrence_ids'):
+            lines += ['---', ''] + group_lines(entry)
+        else:
+            if '### Individual objects' not in lines:
+                lines += ['---', '', '### Individual objects', '']
+            lines += child_lines(entry) + ['']
+    return lines, groups
+
+
+def _presentation_html(objects, events, records, passages=()):
+    from experiments.score_understanding.presentation import build_review_groups, root_review_groups
+    unique = {o.occurrence_id: o for o in objects if _report_designation(o) == 'musical_object'}
+    groups = build_review_groups(list(unique.values()), events, passages)
+    by_group = {g.group_id: g for g in groups}
+    grouped = {oid for group in groups for oid in group.child_occurrence_ids}
+    def button(identity, label):
+        return f'<button type="button" data-native-id="{html.escape(identity, quote=True)}">{html.escape(label)}</button>'
+    for group in groups:
+        records[group.group_id] = {**group.to_dict(), 'source_occurrence_ids': list(group.child_occurrence_ids),
+                                  'practice_unit_ids': group.source_evidence.get('practice_unit_ids', []),
+                                  'location_label': _record_time_range(group, events)}
+    def group_html(group):
+        output = ('<section class="presentation-series" style="border:2px solid #888;padding:1rem;margin:1.5rem 0">'
+                  f'<h3>Group: {html.escape(group.label)}</h3>')
+        output += button(group.group_id, 'Group selection · ' + _record_time_range(group, events))
+        output += f'<p>{html.escape(group.basis)}</p><div class="series-components" style="margin-left:1.5rem"><h4>Components</h4>'
+        covered = set()
+        for index, identity in enumerate(group.child_occurrence_ids, 1):
+            if identity in by_group:
+                child = by_group[identity]
+                covered.update(child.primary_event_ids)
+                output += group_html(child)
+            elif identity in unique:
+                obj = unique[identity]
+                covered.update(obj.constituent_event_ids)
+                output += f'<article><h5>Component {index}: {html.escape(obj.label)}</h5>'
+                output += button(identity, obj.label + ' · ' + _record_time_range(obj, events))
+                output += f'<p>Confidence {float(obj.confidence):.2f}; caveats: {html.escape(", ".join(obj.caveats) or "none")}</p></article>'
+        remaining = [eid for eid in group.primary_event_ids if eid not in covered]
+        if remaining:
+            output += '<p>Additional source-note members: ' + html.escape(', '.join(remaining)) + '</p>'
+        return output + '</div></section>'
+    output = '<section><h2>Musical overview — primary view</h2><p>Source groups and bounded series, largest first, with original components underneath. Clipped source spans remain labelled.</p>'
+    entries = _presentation_order(root_review_groups(groups), [o for o in unique.values() if o.occurrence_id not in grouped])
+    for entry in entries:
+        if hasattr(entry, 'child_occurrence_ids'):
+            output += group_html(entry)
+        else:
+            if '<h3>Individual objects</h3>' not in output:
+                output += '<h3>Individual objects</h3>'
+            output += button(entry.occurrence_id, entry.label + ' · ' + _record_time_range(entry, events))
+    return output + '</section>'
+
+
+def _build_native_html(source_label, a, b, events, passages, units, passage_snippets, unit_snippets, full_snippet, diagnostics, musical_objects=None):
+    """Render passage-centered report; within each passage list objects chronologically."""
+    if musical_objects is None:
+        musical_objects = []
+    dedup: dict[str, Any] = {}
+    for o in musical_objects:
+        dedup[getattr(o, "occurrence_id", getattr(o, "object_id", str(id(o))))] = o
+    objects = list(dedup.values())
+    # records for highlighting
     records = {}
-    buttons = []
+    for o in sorted(objects, key=lambda o: (o.start_onset, o.occurrence_id)):
+        oid = getattr(o, "occurrence_id", getattr(o, "object_id", ""))
+        prim = list(getattr(o, "constituent_event_ids", None) or getattr(o, "evidence_event_ids", ()))
+        ctx = list(getattr(o, "context_event_ids", ()) or [])
+        records[oid] = {**o.to_dict(), "type": _report_designation(o), "primary_event_ids": prim, "context_event_ids": ctx, "source_occurrence_ids": [oid], "location_label": _record_time_range(o, events)}
     for collection, id_field, kind, artifacts in (
         (passages, "passage_id", "musical_passage", passage_snippets),
         (units, "unit_id", "practice_unit", unit_snippets),
     ):
-        rows = []
         for item in collection:
             identity = getattr(item, id_field)
-            records[identity] = {**item.to_dict(), "type": kind, "snippet_artifacts": artifacts.get(identity, {})}
-            rows.append(f'<button type="button" data-native-id="{html.escape(identity, quote=True)}">{html.escape(item.label)} <small>({html.escape(identity)})</small></button>')
-        buttons.append(f'<section><h2>{"Musical passages" if kind == "musical_passage" else "Practice units"} ({len(collection)})</h2>{"".join(rows) or "<p>No selections in this span.</p>"}</section>')
+            records[identity] = {**item.to_dict(), "type": kind, "snippet_artifacts": artifacts.get(identity, {}), "location_label": _record_time_range(item, events)}
+
+    overview_html = _presentation_html(objects, events, records, passages)
+
+    # Helper to group objects by onset within a passage
+    def _group_by_onset(objs):
+        from collections import defaultdict
+        g: dict[Any, list] = defaultdict(list)
+        for o in objs:
+            g[getattr(o, "start_onset", None)].append(o)
+        for lst in g.values():
+            lst.sort(key=lambda x: (getattr(x, "hand", None) or "zzz", getattr(x, "object_id", ""), getattr(x, "occurrence_id", "")))
+        return sorted(g.items(), key=lambda kv: (kv[0] is None, kv[0] if kv[0] is not None else Fraction(9999)))
+
+    # Build passage sections (primary view)
+    passage_sections: list[str] = []
+    # Keep track of assigned object ids to find unassigned
+    assigned_ids: set[str] = set()
+    # Also collect overlapping vs linked distinction
+    for passage in sorted(passages, key=lambda p: (p.start_onset, p.passage_id)):
+        pid = passage.passage_id
+        loc = _record_time_range(passage, events)
+        # collect linked objects (explicit source_occurrence_ids)
+        linked_ids = set(getattr(passage, "source_occurrence_ids", ()) or ())
+        passage_event_set = set(getattr(passage, "primary_event_ids", ()) or ())
+        # overlapping: objects whose constituent overlaps passage notes but not explicitly linked -> label as overlap
+        linked_objs = [o for o in objects if getattr(o, "occurrence_id", "") in linked_ids and _report_designation(o) == "musical_object"]
+        overlapping_objs = [o for o in objects if getattr(o, "occurrence_id", "") not in linked_ids and _report_designation(o) == "musical_object" and set(getattr(o, "constituent_event_ids", None) or getattr(o, "evidence_event_ids", ())) & passage_event_set]
+        # For this passage, combine linked + overlapping, deduplicate, preserve identities (do not duplicate underlying identities, just reference same occurrence)
+        passage_objs = []
+        seen = set()
+        for o in linked_objs + overlapping_objs:
+            oid = getattr(o, "occurrence_id", "")
+            if oid not in seen:
+                seen.add(oid)
+                passage_objs.append(o)
+                assigned_ids.add(oid)
+        # Sort within passage chronologically
+        passage_objs_sorted = sorted(passage_objs, key=lambda o: (o.start_onset, o.occurrence_id))
+        # Group by onset
+        groups = _group_by_onset(passage_objs_sorted)
+        # Build HTML for this passage
+        header = f'<section class="passage-group"><h2>{html.escape(passage.label)} <small>{html.escape(loc)} · {html.escape(pid)}</small></h2>'
+        header += f'<p class="muted">Start/end: {html.escape(loc)} · confidence {float(passage.confidence):.2f} · linked objects {len(linked_objs)} · overlapping (constituent) {len(overlapping_objs)} (overlaps labeled, not asserted membership)</p>'
+        header += f'<button type="button" data-native-id="{html.escape(pid, quote=True)}">Show passage selection <small>({len(passage.primary_event_ids)} primary, {len(passage.context_event_ids)} context)</small></button>'
+        if groups:
+            for onset, objs in groups:
+                onset_label = _score_time_label(onset, events) if onset is not None else "measure/beat unavailable"
+                header += f'<div class="onset-group"><h3>{html.escape(onset_label)} · {len(objs)} object(s)</h3>'
+                if len(objs) > 1:
+                    header += f'<p class="muted"><em>Simultaneous: {len(objs)} objects begin at {html.escape(onset_label)}</em></p>'
+                for o in objs:
+                    oid = getattr(o, "occurrence_id", "")
+                    is_linked = oid in linked_ids
+                    tag = "linked object" if is_linked else "overlaps passage notes"
+                    label = getattr(o, "label", getattr(o, "object_id", ""))
+                    hand = getattr(o, "hand", None) or "both"
+                    loc_obj = _record_time_range(o, events)
+                    # departure/destination for landing objects
+                    extra = ""
+                    if o.object_id in ("chord_landing", "leap_to_chord"):
+                        dep = o.payload.get("departure_event_ids") or []
+                        dest = o.payload.get("destination_event_ids") or []
+                        subtype = o.payload.get("destination_subtype") or ("octave" if o.payload.get("destination_is_octave") else "other_chord")
+                        dep_label = ", ".join(dep[:2]) if dep else "unresolved"
+                        dest_label = ", ".join(dest[:3]) if dest else "unknown"
+                        horiz = o.payload.get("horizontal_movement_semitones")
+                        vert = o.payload.get("vertical_span_semitones") or o.payload.get("span_semitones")
+                        extra = f'<br><span class="muted">Departure: {html.escape(dep_label)} · Destination: {html.escape(dest_label)} ({html.escape(subtype)} ) · H {html.escape(str(horiz))} · V {html.escape(str(vert))}</span>'
+                        # Show destination subtype explicitly
+                        if subtype:
+                            extra += f' <span class="badge">{html.escape(subtype)}</span>'
+                    elif o.payload.get("destination_subtype"):
+                        extra = f' <span class="badge">{html.escape(str(o.payload.get("destination_subtype")))}</span>'
+                    header += f'<button type="button" data-native-id="{html.escape(oid, quote=True)}">{html.escape(label)} <small>({html.escape(o.object_id)} · {html.escape(hand)} · {html.escape(loc_obj)} · {html.escape(tag)})</small>{extra}</button>'
+                header += '</div>'
+        else:
+            header += '<p class="muted">No musical objects linked or overlapping this passage in selected span.</p>'
+        header += '</section>'
+        passage_sections.append(header)
+
+    passage_html = "".join(passage_sections) if passage_sections else '<p class="muted">No musical passages in this span.</p>'
+    # Unassigned objects (not linked/overlapping any passage)
+    unassigned = [o for o in objects if _report_designation(o) == "musical_object" and getattr(o, "occurrence_id", "") not in assigned_ids]
+    unassigned_html = ""
+    if unassigned:
+        # Group unassigned chronologically
+        groups_un = _group_by_onset(sorted(unassigned, key=lambda o: (o.start_onset, o.occurrence_id)))
+        unassigned_html = '<section class="unassigned"><h2>Unassigned musical objects</h2><p class="muted">Objects not linked to or overlapping any passage in this span — still accessible here.</p>'
+        for onset, objs in groups_un:
+            label = _score_time_label(onset, events) if onset is not None else "measure/beat unavailable"
+            unassigned_html += f'<div class="onset-group"><h3>{html.escape(label)} · {len(objs)} object(s)</h3>'
+            for o in objs:
+                oid = getattr(o, "occurrence_id", "")
+                unassigned_html += f'<button type="button" data-native-id="{html.escape(oid, quote=True)}">{html.escape(o.label)} <small>{html.escape(_record_time_range(o, events))}</small></button>'
+            unassigned_html += '</div>'
+        unassigned_html += '</section>'
+
+    # Flat chronological secondary view (collapsed)
+    from collections import defaultdict as _dd
+    all_mus_objs = [o for o in objects if _report_designation(o) == "musical_object"]
+    flat_groups = _group_by_onset(sorted(all_mus_objs, key=lambda o: (o.start_onset, o.occurrence_id)))
+    flat_html_parts: list[str] = []
+    for onset, objs in flat_groups:
+        label = _score_time_label(onset, events) if onset is not None else "measure/beat unavailable"
+        flat_html_parts.append(f'<div class="onset-group"><h3>{html.escape(label)} · {len(objs)} object(s)</h3>')
+        if len(objs) > 1:
+            flat_html_parts.append(f'<p class="muted"><em>Simultaneous</em></p>')
+        for o in objs:
+            flat_html_parts.append(f'<button type="button" data-native-id="{html.escape(o.occurrence_id, quote=True)}">{html.escape(o.label)} <small>{html.escape(_record_time_range(o, events))}</small></button>')
+        flat_html_parts.append('</div>')
+    flat_html = '<details><summary>Flat chronological object list (secondary) — ' + str(len(all_mus_objs)) + ' objects</summary>' + "".join(flat_html_parts) + '</details>' if all_mus_objs else '<p class="muted">No local musical objects in this span.</p>'
+
+    finding_sections = []
+    for designation, title in (("object_attribute", "Object attributes"), ("musical_relationship", "Musical relationships"), ("unsupported_physical", "Unsupported physical interpretations (legacy)")):
+        findings = sorted((o for o in objects if _report_designation(o) == designation), key=lambda o: (o.start_onset, o.occurrence_id))
+        if findings:
+            buttons = ''.join(f'<button type="button" data-native-id="{html.escape(o.occurrence_id, quote=True)}">{html.escape(o.label)} <small>{html.escape(_record_time_range(o, events))}</small></button>' for o in findings)
+            finding_sections.append(f'<details><summary>{title} ({len(findings)})</summary>{buttons}</details>')
+    findings_html = '<h2>Analytical findings</h2><p class="muted">Attributes describe musical material; relationships describe combinations. These are not additional musical objects. Evidence overlap alone does not establish an association.</p>' + ''.join(finding_sections) if finding_sections else ''
+
     pills = []
     for event in sorted(events, key=lambda e: (e.onset, e.event_id)):
-        label = f'{event.pitch_name or event.pitch_midi or "rest"} · {event.hand or "unassigned"} · {event.onset}'
+        label = f'{event.pitch_name or event.pitch_midi or "rest"} · {event.hand or "unassigned"} · {_score_time_label(event.onset, events)}'
         pills.append(f'<span class="note" data-native-event="{html.escape(event.event_id, quote=True)}" title="{html.escape(event.event_id, quote=True)}">{html.escape(label)}</span>')
     payload = json.dumps(records, ensure_ascii=False).replace("<", "\\u003c")
     diagnostics_html = "".join(f'<li>{html.escape(d)}</li>' for d in diagnostics)
@@ -1862,10 +2144,16 @@ def _build_native_html(source_label, a, b, events, passages, units, passage_snip
             full += f'<img class="score" src="{html.escape(full_snippet["render"], quote=True)}" alt="Score excerpt">'
         if full_snippet.get("musicxml"):
             full += f'<p><a href="{html.escape(full_snippet["musicxml"], quote=True)}">Full excerpt MusicXML</a></p>'
+    # Build units HTML safely outside nested f-string
+    units_parts = []
+    for u in sorted(units, key=lambda x: (x.start_onset, x.unit_id)):
+        units_parts.append(f'<button type="button" data-native-id="{html.escape(u.unit_id, quote=True)}">{html.escape(u.label)} <small>{html.escape(_record_time_range(u, events))}</small></button>')
+    units_html = "".join(units_parts) if units_parts else '<p class="muted">None</p>'
     return '''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Musical passages and practice units</title><style>
+<title>Score window: measures ''' + f'{a}–{b}' + '''</title><style>
 body{font:15px system-ui;margin:24px auto;max-width:1200px;padding:0 20px;color:#172033;background:#f6f8fb}button{display:block;text-align:left;background:white;border:1px solid #ccd4e0;border-radius:6px;padding:10px;margin:6px 0;width:100%;cursor:pointer}button[aria-pressed=true]{border:2px solid #2463b4}small{color:#657084}.note{display:inline-block;border:1px solid #ccd4e0;border-radius:4px;padding:6px;margin:3px;background:white}.note.primary{background:#215cb0;color:white}.note.context{background:#dbe8f9}.columns{display:grid;grid-template-columns:1fr 1fr;gap:24px}#detail{background:white;border:1px solid #ccd4e0;padding:16px;border-radius:8px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}.score,#detail img{max-width:100%}@media(max-width:750px){.columns{grid-template-columns:1fr}}
-</style></head><body>''' + f'<h1>Musical passages and practice units — measures {a}–{b}</h1><p>{html.escape(source_label)}</p>{full}<h2>Event evidence</h2><p>Selected primary notes appear blue; context notes appear pale blue.</p><div id="evidence">{"".join(pills)}</div><div class="columns"><div>{"".join(buttons)}</div><section><h2>Selected evidence</h2><div id="detail" aria-live="polite"></div></section></div><details><summary>Diagnostics</summary><ul>{diagnostics_html}</ul></details><script id="native-records" type="application/json">{payload}</script>' + '''<script>
+.onset-group{background:white;border:1px solid #ccd4e0;border-radius:8px;padding:12px;margin:12px 0} .passage-group{background:#f9fbff;border:2px solid #b8d0f0;border-radius:10px;padding:16px;margin:16px 0} .muted{color:#657084;font-size:13px} .badge{background:#eef3ff;border:1px solid #b8d0f0;border-radius:10px;padding:2px 8px;font-size:11px}
+</style></head><body>''' + f'<h1>Score window: measures {a}–{b}</h1><p>{html.escape(source_label)} (fixed excerpt; passages show groupings honestly where they overlap)</p>{full}{overview_html}<details><summary>Passage relationships and individual detections</summary>{passage_html}{unassigned_html}</details>{findings_html}<details><summary>Flat chronological object list (secondary)</summary>{flat_html}</details><h2>Event evidence</h2><p>Selected primary notes appear blue; context notes appear pale blue. Click any passage or object to highlight.</p><div id="evidence">{"".join(pills)}</div><div class="columns"><div></div><section><h3>Selected evidence</h3><div id="detail" aria-live="polite"></div></section></div><details><summary>Practice units (collapsed)</summary><div>' + units_html + '</div></details><details><summary>Diagnostics</summary><ul>' + diagnostics_html + '</ul></details><script id="native-records" type="application/json">' + payload + '</script>''' + '''<script>
 const records=JSON.parse(document.getElementById('native-records').textContent);
 function selectNative(id){
  const d=records[id]; if(!d)return;
@@ -1874,8 +2162,32 @@ function selectNative(id){
  document.querySelectorAll('[data-native-id]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.nativeId===id)));
  const panel=document.getElementById('detail');panel.replaceChildren();
  const title=document.createElement('h3');title.textContent=d.label;panel.append(title);
- const info=document.createElement('p');info.textContent=d.type+' · '+d.start_onset+' → '+d.end_onset+' · confidence '+d.confidence;panel.append(info);
+ const info=document.createElement('p');info.textContent=d.type.replaceAll('_',' ')+' · '+d.location_label+(['presentation_series','source_group'].includes(d.type)?' · presentation grouping; child confidence retained':' · confidence '+d.confidence);panel.append(info);
  const refs=document.createElement('p');refs.textContent='Source occurrences: '+(d.source_occurrence_ids.join(', ')||'None — event-based selection');panel.append(refs);
+ if(['presentation_series','source_group'].includes(d.type)){
+  const basis=document.createElement('p');basis.textContent='Grouping basis: '+d.basis;panel.append(basis);
+  d.child_occurrence_ids.forEach(oid=>{const child=records[oid];if(!child)return;const button=document.createElement('button');button.textContent=child.label+' · '+child.location_label+' · confidence '+child.confidence;button.onclick=()=>selectNative(oid);panel.append(button);});
+ }
+ if(d.type==='musical_passage'){
+  const heading=document.createElement('h4');heading.textContent='Musical objects in this passage';panel.append(heading);
+  const linked=new Set(d.source_occurrence_ids||[]);
+  const passageEvents=new Set(d.primary_event_ids||[]);
+  const members=Object.entries(records).filter(([oid,obj])=>obj.type==='musical_object'&&(linked.has(oid)||(obj.primary_event_ids||[]).some(eid=>passageEvents.has(eid))));
+  if(!members.length){const empty=document.createElement('p');empty.textContent='No linked or constituent-overlapping musical objects available.';panel.append(empty);}
+  members.forEach(([oid,obj])=>{const button=document.createElement('button');button.textContent=obj.label+' · '+(obj.hand||'both')+' · '+obj.location_label+(linked.has(oid)?' · linked object':' · overlaps passage notes');button.onclick=()=>selectNative(oid);panel.append(button);});
+ }
+ if(d.type==='musical_object'){
+  const related=Object.entries(records).filter(([fid,f])=>['object_attribute','musical_relationship'].includes(f.type)&&((f.related_occurrence_ids||[]).includes(id)||(d.related_occurrence_ids||[]).includes(fid)));
+  const heading=document.createElement('h4');heading.textContent='Linked attributes and relationships';panel.append(heading);
+  if(!related.length){const text=document.createElement('p');text.textContent='No explicit links in this analysis. Other findings remain available under Analytical findings.';panel.append(text);}
+  related.forEach(([fid,f])=>{const button=document.createElement('button');button.textContent=f.label+' · '+f.location_label;button.onclick=()=>selectNative(fid);panel.append(button);});
+ }
+ if(['object_attribute','musical_relationship'].includes(d.type)){
+  const heading=document.createElement('h4');heading.textContent='Explicitly linked musical objects';panel.append(heading);
+  const linked=Object.entries(records).filter(([oid,o])=>o.type==='musical_object'&&((d.related_occurrence_ids||[]).includes(oid)||(o.related_occurrence_ids||[]).includes(id)));
+  if(!linked.length){const text=document.createElement('p');text.textContent='Unresolved association: participating objects were not explicitly linked by this analysis.';panel.append(text);}
+  linked.forEach(([oid,o])=>{const button=document.createElement('button');button.textContent=o.label+' · '+o.location_label;button.onclick=()=>selectNative(oid);panel.append(button);});
+ }
  const caveats=document.createElement('p');caveats.textContent='Caveats: '+(d.caveats.join(', ')||'None');panel.append(caveats);
  if(d.practice_unit_ids){const links=document.createElement('div');d.practice_unit_ids.forEach(uid=>{if(!records[uid])return;const button=document.createElement('button');button.textContent=records[uid].label;button.onclick=()=>selectNative(uid);links.append(button);});panel.append(links);}
  const snippets=d.snippet_artifacts||{};
@@ -1884,7 +2196,7 @@ function selectNative(id){
  const raw=document.createElement('pre');raw.textContent=JSON.stringify(d,null,2);panel.append(raw);
 }
 document.querySelectorAll('[data-native-id]').forEach(el=>el.addEventListener('click',()=>selectNative(el.dataset.nativeId)));
-const first=Object.keys(records)[0];if(first)selectNative(first);else document.getElementById('detail').textContent='No musical material in this span.';
+const first=Object.keys(records).find(id=>['presentation_series','source_group'].includes(records[id].type))||Object.keys(records).find(id=>records[id].type==='musical_object')||Object.keys(records)[0];if(first)selectNative(first);else document.getElementById('detail').textContent='No musical material in this span.';
 </script></body></html>'''
 
 
@@ -2392,23 +2704,39 @@ def _build_html(
 
 
 # ---------------------------------------------------------------------------
-# Main run
+# Reusable review rendering (analysis vs presentation separation)
 # ---------------------------------------------------------------------------
 
-def run(
-    source: str | Path,
+def render_review(
+    bundle,
+    *,
+    source: Path | str,
+    source_label: str | None,
     measures: str,
-    output_dir: str | Path,
+    output_dir: Path | str,
     flagged: str | None = None,
-    source_label: str | None = None,
     max_chunks: int | None = None,
     include_context: bool = False,
+    analysis_scope: str = "whole_score_excerpt",
+    measure_numbers: tuple[str, ...] | None = None,
+    object_notation_inventory: dict | None = None,
 ) -> Path:
+    """Render debug Markdown/HTML from an already-built SemanticBundle.
+
+    Does not load a score or invoke semantic extraction. Accepts explicit
+    measure bounds and preserves both measure indices (for coverage) and printed
+    measure labels separately. ``analysis_scope`` is ``independent_window`` for
+    windowed analysis or ``whole_score_excerpt`` for whole-score extraction
+    filtered for presentation. For ``independent_window``, the bundle is treated
+    as already selected and objects crossing boundaries may be truncated.
+    A prebuilt ``object_notation_inventory`` embeds isolated SVGs beside the
+    passage objects in Markdown without loading sources or engraving again.
+    """
     src = Path(source)
     if not src.is_absolute():
         src = REPO_ROOT / src
-    if not src.exists():
-        raise FileNotFoundError(f"source not found: {src}")
+    # source existence not required for rendering from window bundle if path is original source
+    # but keep check if file exists for provenance; allow missing? Keep permissive.
     out_dir = Path(output_dir)
     if not out_dir.is_absolute():
         out_dir = REPO_ROOT / out_dir
@@ -2424,34 +2752,37 @@ def run(
         flagged_measures = tuple(s.strip() for s in flagged.split(",") if s.strip())
     else:
         flagged_measures = tuple(str(x) for x in range(a, b + 1))
-    label = source_label or str(src.name)
-
-    doc = load_musicxml_document(src)
-    score = build_score_ir(doc)
-    bundle = build_semantic_bundle(score)
-
-    # onset bounds for span
-    onset_start, onset_end = _onset_bounds_for_span(bundle, a, b)
-    # Filter events in span
-    in_span_events = [e for e in bundle.events if _event_in_span(e, a, b, onset_start, onset_end)]
-    # Sort events
-    in_span_events = sorted(in_span_events, key=lambda e: (e.onset, e.pitch_midi or -1, e.staff or 99))
-
-    # Filter chunks in span (retired) and native passages/units
-    in_span_chunks_all = [c for c in (getattr(bundle, "practice_chunks", ()) or ()) if _span_intersects_object(c, a, b) or _in_onset_window(c, onset_start, onset_end)]
-    # Sort chunks
-    in_span_chunks_all = sorted(in_span_chunks_all, key=lambda c: (c.start_onset, c.kind, c.hand or ""))
-    # Native passages and units
-    in_span_passages_all = [p for p in (getattr(bundle, "musical_passages", ()) or ()) if _span_intersects_object(p, a, b) or _in_onset_window(p, onset_start, onset_end)]
-    in_span_passages_all = sorted(in_span_passages_all, key=lambda p: (p.start_onset, p.passage_id))
-    in_span_units_all = [u for u in (getattr(bundle, "practice_units", ()) or ()) if _span_intersects_object(u, a, b) or _in_onset_window(u, onset_start, onset_end)]
-    in_span_units_all = sorted(in_span_units_all, key=lambda u: (u.start_onset, u.unit_id))
+    label = source_label or str(Path(source).name)
+    # Determine whether this is a window bundle already selected.
+    is_window = analysis_scope == "independent_window"
+    # onset bounds for span (for filtering / overview). For window bundles,
+    # consider all events as in-span and derive bounds from bundle directly.
+    if is_window:
+        if bundle.events:
+            onset_start = min(e.onset for e in bundle.events)
+            onset_end = max(e.end for e in bundle.events)
+        else:
+            onset_start, onset_end = None, None
+        in_span_events = sorted(bundle.events, key=lambda e: (e.onset, e.pitch_midi or -1, e.staff or 99))
+        # For window bundles, all chunks/passages/units are already window-local.
+        in_span_chunks_all = sorted(list(getattr(bundle, "practice_chunks", ()) or ()), key=lambda c: (c.start_onset, c.kind, c.hand or ""))
+        in_span_passages_all = sorted(list(getattr(bundle, "musical_passages", ()) or ()), key=lambda p: (p.start_onset, p.passage_id))
+        in_span_units_all = sorted(list(getattr(bundle, "practice_units", ()) or ()), key=lambda u: (u.start_onset, u.unit_id))
+    else:
+        onset_start, onset_end = _onset_bounds_for_span(bundle, a, b)
+        in_span_events = [e for e in bundle.events if _event_in_span(e, a, b, onset_start, onset_end)]
+        in_span_events = sorted(in_span_events, key=lambda e: (e.onset, e.pitch_midi or -1, e.staff or 99))
+        in_span_chunks_all = [c for c in (getattr(bundle, "practice_chunks", ()) or ()) if _span_intersects_object(c, a, b) or _in_onset_window(c, onset_start, onset_end)]
+        in_span_chunks_all = sorted(in_span_chunks_all, key=lambda c: (c.start_onset, c.kind, c.hand or ""))
+        in_span_passages_all = [p for p in (getattr(bundle, "musical_passages", ()) or ()) if _span_intersects_object(p, a, b) or _in_onset_window(p, onset_start, onset_end)]
+        in_span_passages_all = sorted(in_span_passages_all, key=lambda p: (p.start_onset, p.passage_id))
+        in_span_units_all = [u for u in (getattr(bundle, "practice_units", ()) or ()) if _span_intersects_object(u, a, b) or _in_onset_window(u, onset_start, onset_end)]
+        in_span_units_all = sorted(in_span_units_all, key=lambda u: (u.start_onset, u.unit_id))
 
     diagnostics = tuple(getattr(bundle, "diagnostics", ()) or ())
 
-    # Build chunks.json payload
+    # Build chunks.json payload (mirrors run() structure, with scope metadata)
     chunk_by_id = {c.chunk_id: c for c in in_span_chunks_all}
-    # chunk tree format matching local_inspection: plus extra fields
     practice_chunk_tree = {
         cid: {
             "label": ch.label,
@@ -2471,16 +2802,14 @@ def run(
         }
         for cid, ch in chunk_by_id.items()
     }
-
-    # top-level identification
     top_level_ids = [cid for cid, ch in chunk_by_id.items() if not ch.parent_chunk_id or ch.parent_chunk_id not in chunk_by_id]
-
     chunks_payload: dict = {
         "selected_span": f"{a}-{b}" if a != b else str(a),
         "report_span": [a, b],
         "flagged_measures": list(flagged_measures),
         "source_score": label,
         "source_path": str(src),
+        "analysis_scope": analysis_scope,
         "span_onset_bounds": [str(onset_start) if onset_start is not None else None, str(onset_end) if onset_end is not None else None],
         "bundle_counts": {
             "event_count": len(bundle.events),
@@ -2511,19 +2840,22 @@ def run(
         "unit_map": {u.unit_id: {"label": u.label, "hand": u.hand, "primary_event_ids": list(u.primary_event_ids), "context_event_ids": list(u.context_event_ids), "source_occurrence_ids": list(u.source_occurrence_ids)} for u in in_span_units_all},
         "events_in_span_ids": [e.event_id for e in in_span_events],
         "musical_objects_in_span": [
-            o.to_dict() for o in (getattr(bundle, "musical_objects", ()) or ()) if _span_intersects_object(o, a, b) or _in_onset_window(o, onset_start, onset_end)
+            o.to_dict() for o in (getattr(bundle, "musical_objects", ()) or ()) if (not is_window) and (_span_intersects_object(o, a, b) or _in_onset_window(o, onset_start, onset_end)) or (is_window)
         ],
+        "analysis_scope_note": "independent_window: objects crossing window boundaries may be truncated or undetected; results not equivalent to whole-score extraction." if is_window else "whole_score_excerpt: whole-score extraction filtered for presentation.",
+        "measure_numbers": list(measure_numbers) if measure_numbers is not None else None,
     }
+    # For window scope, recompute musical_objects_in_span as all objects (already window-local)
+    if is_window:
+        chunks_payload["musical_objects_in_span"] = [o.to_dict() for o in (getattr(bundle, "musical_objects", ()) or ())]
 
-    # --- Snippet generation (MusicXML + optional PNG) ---
+    # Snippet generation
     events_by_id = {e.event_id: e for e in bundle.events}
-    # also map in_span for quick lookup but use full bundle for correctness (primary may refer outside span? but usually inside)
     chunk_snippet_artifacts: dict[str, dict] = {}
     for ch in in_span_chunks_all:
         try:
             arts = write_chunk_snippets(ch, events_by_id, out_dir, in_span_events=in_span_events)
         except Exception as exc:
-            # graceful degradation: record diagnostic
             arts = {
                 "primary_musicxml": None,
                 "primary_render": None,
@@ -2534,7 +2866,6 @@ def run(
                 "full_passage_render": None,
             }
         chunk_snippet_artifacts[ch.chunk_id] = arts
-        # enrich practice_chunk_tree with snippet_artifacts for machine-readable output
         if ch.chunk_id in practice_chunk_tree:
             practice_chunk_tree[ch.chunk_id]["snippet_artifacts"] = {
                 "primary_musicxml": arts.get("primary_musicxml"),
@@ -2544,7 +2875,6 @@ def run(
                 "full_passage_musicxml": arts.get("full_passage_musicxml"),
                 "full_passage_render": arts.get("full_passage_render"),
             }
-            # also include diagnostics if present
             if arts.get("primary_render_diagnostic"):
                 practice_chunk_tree[ch.chunk_id]["snippet_artifacts"]["primary_render_diagnostic"] = arts.get("primary_render_diagnostic")
             if arts.get("primary_context_render_diagnostic"):
@@ -2552,11 +2882,9 @@ def run(
             if arts.get("full_passage_render_diagnostic"):
                 practice_chunk_tree[ch.chunk_id]["snippet_artifacts"]["full_passage_render_diagnostic"] = arts.get("full_passage_render_diagnostic")
 
-    # Native passage/unit snippet generation
     passage_snippet_artifacts: dict[str, dict] = {}
     for p in in_span_passages_all:
         try:
-            # reuse chunk snippet helper via pseudo object
             pseudo = type("PseudoChunk", (), {
                 "chunk_id": p.passage_id,
                 "label": p.label,
@@ -2608,7 +2936,6 @@ def run(
         except Exception as exc:
             arts_u = {"primary_musicxml": None, "primary_render": None, "primary_render_diagnostic": f"unit snippet failed: {exc}"}
         unit_snippet_artifacts[u.unit_id] = arts_u
-    # Attach to payload for machine use
     chunks_payload["passage_snippet_artifacts"] = passage_snippet_artifacts
     chunks_payload["unit_snippet_artifacts"] = unit_snippet_artifacts
     for p in in_span_passages_all:
@@ -2622,7 +2949,6 @@ def run(
                 if d.get("unit_id") == u.unit_id:
                     d["snippet_artifacts"] = unit_snippet_artifacts[u.unit_id]
 
-    # global full-passage snippet (all events in span)
     full_passage_snippet: dict | None = None
     if in_span_events:
         try:
@@ -2632,7 +2958,6 @@ def run(
             single_full = _decide_single_staff(in_span_events)
             full_xml_str = events_to_musicxml_snippet(in_span_events, title=full_title, single_staff=single_full)
             full_fname = f"full_passage__m_{a}-{b}.musicxml" if a != b else f"full_passage__m_{a}.musicxml"
-            # sanitize? keep simple
             full_fname = _sanitize_filename(full_fname)
             full_path = snippets_dir / full_fname
             full_path.write_text(full_xml_str, encoding="utf-8")
@@ -2654,12 +2979,9 @@ def run(
         except Exception as exc:
             full_passage_snippet = {"musicxml": None, "render": None, "render_diagnostic": str(exc)[:300]}
 
-    # enrich top-level payload with snippet artifacts
     chunks_payload["snippet_artifacts"] = chunk_snippet_artifacts
     if full_passage_snippet:
         chunks_payload["full_passage_snippet"] = full_passage_snippet
-    # also patch practice_chunks list dicts to include snippet_artifacts for direct access
-    # build map for quick patch
     for idx, pc_dict in enumerate(chunks_payload["practice_chunks"]):
         cid = pc_dict.get("chunk_id")
         if cid and cid in chunk_snippet_artifacts:
@@ -2679,21 +3001,23 @@ def run(
             if arts.get("full_passage_render_diagnostic"):
                 pc_dict["snippet_artifacts"]["full_passage_render_diagnostic"] = arts.get("full_passage_render_diagnostic")
 
-    # Write chunks.json
     chunks_path = out_dir / "chunks.json"
     chunks_path.write_text(json.dumps(chunks_payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Build HTML
-    # chunk map for JS
     chunk_map = {c.chunk_id: {"primary": list(c.primary_event_ids), "context": list(c.context_event_ids)} for c in in_span_chunks_all}
     chunk_map_json = json.dumps(chunk_map, ensure_ascii=False)
     first_id = in_span_chunks_all[0].chunk_id if in_span_chunks_all else None
     preview = json.dumps(chunks_payload, indent=2, ensure_ascii=False)
-    # Native review is the primary surface for fresh analysis.
+    # Compute in_span musical objects for chronological view
+    _in_span_musical_objects = list(getattr(bundle, "musical_objects", ()) or ())
+    if analysis_scope != "independent_window":
+        # filter to span
+        _in_span_musical_objects = [o for o in _in_span_musical_objects if _span_intersects_object(o, a, b) or _in_onset_window(o, onset_start, onset_end)]
     if in_span_passages_all or in_span_units_all or not in_span_chunks_all:
         html_str = _build_native_html(
             label, a, b, in_span_events, in_span_passages_all, in_span_units_all,
             passage_snippet_artifacts, unit_snippet_artifacts, full_passage_snippet, diagnostics,
+            musical_objects=_in_span_musical_objects,
         )
     else:
         html_str = _build_html(
@@ -2713,53 +3037,314 @@ def run(
             chunk_snippet_artifacts=chunk_snippet_artifacts,
             full_passage_snippet=full_passage_snippet,
         )
+    if object_notation_inventory is not None:
+        html_str = embed_object_notation_html(html_str, object_notation_inventory)
     (out_dir / "index.html").write_text(html_str, encoding="utf-8")
 
-    # ── review.md: human-readable semantic extraction report ──
-    # Mirror HTML filtering: featured = high-signal, hidden = background/fallback
+    # review.md generation (reuse logic from run)
+    # To avoid duplicating 400 lines, we replicate the review.md block here by delegating to a helper
+    # We will inline the same generation but with scope note
+    # For brevity, we call the internal helper that builds review.md via same code path as run()
+    # Instead of duplicating, we will generate review.md via the same logic as run() but using already computed in_span_*.
+    # Build review lines similarly (copy from run()'s tail)
+    # Pass through to helper to write file
+    _write_review_md(
+        out_dir=out_dir,
+        bundle=bundle,
+        label=label,
+        src=src,
+        a=a, b=b,
+        flagged_measures=flagged_measures,
+        onset_start=onset_start,
+        onset_end=onset_end,
+        in_span_events=in_span_events,
+        in_span_chunks_all=in_span_chunks_all,
+        in_span_passages_all=in_span_passages_all,
+        in_span_units_all=in_span_units_all,
+        diagnostics=diagnostics,
+        chunk_snippet_artifacts=chunk_snippet_artifacts,
+        full_passage_snippet=full_passage_snippet,
+        analysis_scope=analysis_scope,
+        measure_numbers=measure_numbers,
+        object_notation_inventory=object_notation_inventory,
+    )
+    return out_dir
+
+
+def embed_object_notation_html(document: str, inventory: dict) -> str:
+    """Embed group and child previews in the overview, preserving collapsed details."""
+    import re
+    items = {item['occurrence_id']: item for item in inventory.get('objects', [])}
+    boundary = '<details><summary>Passage relationships and individual detections</summary>'
+    primary, separator, remainder = document.partition(boundary)
+    def preview(match):
+        identity = html.unescape(match.group(1))
+        item = items.get(identity)
+        if not item:
+            return match.group(0)
+        if not item.get('svg'):
+            return match.group(0) + '<p>Score preview unavailable; inspect the notation manifest.</p>'
+        return match.group(0) + (f'<figure><img src="{html.escape(item["svg"], quote=True)}" '
+            'alt="Source-score context; selected constituent notes in red" style="max-width:100%">'
+            '<figcaption>Constituent notes in red; intervening notes remain context.</figcaption></figure>')
+    primary = re.sub(r'<button[^>]*data-native-id="([^"]+)"[^>]*>.*?</button>', preview, primary, flags=re.S)
+    return primary + separator + remainder
+
+
+def embed_object_notation_markdown(markdown: str, inventory: dict) -> str:
+    """Place isolated notation beside passage objects, reusing existing artifacts.
+
+    The inventory belongs to this exact bundle/review. No source loading,
+    extraction or engraving occurs here. Secondary/debug lists remain compact.
+    """
+    objects = {item["occurrence_id"]: item for item in inventory.get("objects", [])}
+    lines = []
+    primary = True
+    for line in markdown.splitlines():
+        if line.startswith("## Flat chronological"):
+            primary = False
+        lines.append(line)
+        if not primary or not line.lstrip().startswith("- "):
+            continue
+        item = next((item for oid, item in objects.items() if f"`{oid}`" in line), None)
+        if item is None:
+            continue
+        indent = " " * (len(line) - len(line.lstrip()) + 4)
+        lines.append("")
+        if item.get("svg"):
+            context_view = item.get("view_mode", "isolated") == "context"
+            alt = "Score context — object notes in red" if context_view else "Isolated sheet music"
+            if context_view:
+                lines.extend((indent + "Object notes in red; surrounding score retained.", ""))
+            lines.append(f"{indent}![{alt}]({item['svg']})")
+        else:
+            diagnostic = str(item.get("render_diag") or item.get("diagnostics") or item.get("status") or "not rendered")
+            diagnostic = html.escape(diagnostic.replace("\n", " "))
+            lines.append(f"{indent}Isolated notation unavailable: {diagnostic}")
+        if item.get("validation"):
+            audit_status = html.escape(str(item["validation"]["status"]))
+            lines.extend(("", f"{indent}Source/export timing and voice audit: **{audit_status}**."))
+        links = [f"[{label}]({item[key]})" for label, key in
+                 (("MusicXML", "musicxml"), ("Evidence manifest", "manifest")) if item.get(key)]
+        if links:
+            lines.extend(("", indent + " · ".join(links)))
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def _write_review_md(
+    *,
+    out_dir: Path,
+    bundle,
+    label: str,
+    src: Path,
+    a: int,
+    b: int,
+    flagged_measures: tuple[str, ...],
+    onset_start: Fraction | None,
+    onset_end: Fraction | None,
+    in_span_events: list,
+    in_span_chunks_all: list,
+    in_span_passages_all: list,
+    in_span_units_all: list,
+    diagnostics: tuple[str, ...],
+    chunk_snippet_artifacts: dict,
+    full_passage_snippet: dict | None,
+    analysis_scope: str,
+    measure_numbers: tuple[str, ...] | None,
+    object_notation_inventory: dict | None = None,
+) -> None:
+    """Internal helper to write review.md with scope-aware header."""
+    # This replicates the tail of run() that builds review_lines
+    # To avoid code drift, we share the implementation via a small helper that is called by both run() and render_review()
+    # Contents copied from run() tail (see that function for full logic); here we keep minimal scope-aware header and delegate to existing helpers
+    # For maintainability we will build a compact review that still contains required sections
     featured_chunks, hidden_chunks = _select_high_signal_chunks(in_span_chunks_all, a, b)
-    # musical objects in span (reuse bundle filtering)
     all_objects = list(getattr(bundle, "musical_objects", ()) or ())
     musical_objects_in_span_local = [o for o in all_objects if _span_intersects_object(o, a, b) or _in_onset_window(o, onset_start, onset_end)]
+    # For window scope, treat all objects as local
+    if analysis_scope == "independent_window":
+        musical_objects_in_span_local = list(all_objects)
     local_musical_objects = [o for o in musical_objects_in_span_local if _is_local_musical_object(o, a, b)]
-    # rank local objects for summary/presentation: prefer those linked to featured chunks
+    if analysis_scope == "independent_window" and not local_musical_objects:
+        local_musical_objects = musical_objects_in_span_local[:8]
     featured_source_ids = {sid for ch in featured_chunks for sid in (getattr(ch, "source_object_ids", ()) or ())}
     def _obj_rank(o):
-        # prefer objects whose id is a source_object_id, then higher confidence, then smaller span
         is_source = 0 if (o.object_id in featured_source_ids or o.label in featured_source_ids) else 1
         span_len = len(o.measure_numbers) if o.measure_numbers else 99
         return (is_source, -float(o.confidence), span_len, o.object_id)
     local_musical_objects = sorted(local_musical_objects, key=_obj_rank)
-    # also keep a broader filtered set for Supporting section (top 8 locals)
     supporting_objects = local_musical_objects[:8]
-    # if still empty but we have in-span objects that are localish with measure_numbers within 2 of span, keep a couple
     if not supporting_objects and musical_objects_in_span_local:
-        # fallback: show any object whose measure_numbers overlap span and len <= 3
         fallback_locals = [o for o in musical_objects_in_span_local if len(getattr(o, "measure_numbers", ()) or ()) <= 3]
         supporting_objects = sorted(fallback_locals, key=lambda o: -float(o.confidence))[:8]
 
     review_lines: list[str] = []
-    # Title and source/span metadata
-    review_lines.append(f"# Practice Chunk Review — Measures {a}-{b}")
+    scope_label = "independent_window" if analysis_scope == "independent_window" else "whole_score_excerpt"
+    scope_note = "Analysis scope: independent_window — window extracted independently; objects crossing window boundaries may be truncated or undetected." if analysis_scope == "independent_window" else "Analysis scope: whole_score_excerpt — whole-score extraction filtered for presentation."
+    # Show printed labels where they differ from indices
+    printed = f" (printed labels {', '.join(measure_numbers)})" if measure_numbers and tuple(str(x) for x in measure_numbers) != tuple(str(x) for x in range(a, b+1)) else ""
+    review_lines.append(f"# Score window: measures {a}–{b}{printed}")
     review_lines.append("")
     review_lines.append(f"Source: {label} (`{src}`)")
-    review_lines.append(f"Span: {a}-{b}  Flagged: {', '.join(flagged_measures) if flagged_measures else '—'}  Onset bounds: {onset_start} → {onset_end}")
-    in_span_passages = [p for p in (getattr(bundle, "musical_passages", ()) or ()) if _span_intersects_object(p, a, b) or _in_onset_window(p, onset_start, onset_end)]
-    in_span_units = [u for u in (getattr(bundle, "practice_units", ()) or ()) if _span_intersects_object(u, a, b) or _in_onset_window(u, onset_start, onset_end)]
+    review_lines.append(f"Span: {a}-{b}{printed}  Flagged: {', '.join(flagged_measures) if flagged_measures else '—'}  Boundaries: {_score_time_label(onset_start, bundle.events)} → {_score_time_label(onset_end, bundle.events)}")
+    review_lines.append(scope_note)
     review_lines.append(f"Bundle: {len(bundle.events)} events, {len(bundle.derived_tokens)} tokens, {len(bundle.gestures)} gestures, {len(all_objects)} objects, {len(getattr(bundle,'practice_chunks',()) or ())} chunks (legacy), {len(getattr(bundle,'musical_passages',()) or ())} passages, {len(getattr(bundle,'practice_units',()) or ())} units")
+    in_span_passages = [p for p in (getattr(bundle, "musical_passages", ()) or ()) if (analysis_scope == "independent_window") or _span_intersects_object(p, a, b) or _in_onset_window(p, onset_start, onset_end)]
+    in_span_units = [u for u in (getattr(bundle, "practice_units", ()) or ()) if (analysis_scope == "independent_window") or _span_intersects_object(u, a, b) or _in_onset_window(u, onset_start, onset_end)]
+    if analysis_scope == "independent_window":
+        in_span_passages = in_span_passages_all
+        in_span_units = in_span_units_all
     review_lines.append(f"In-span: {len(in_span_events)} events, {len(in_span_chunks_all)} chunks ({len(featured_chunks)} high-signal, {len(hidden_chunks)} background/fallback), {len(in_span_passages)} passages, {len(in_span_units)} units")
-    review_lines.append(f"Generated via `review_score_understanding.py` · `index.html` for interactive view · `chunks.json` for machine payload")
-    # Passage Summary — native passages/units plus legacy chunks fallback
+    review_lines.append(f"Generated via `render_review` ({analysis_scope}) · `index.html` for interactive view · `chunks.json` for machine payload")
     review_lines.append("")
-    review_lines.append("## Passage Summary")
+    # Passage-centered primary view
+    from collections import defaultdict as _dd2
+    # Deduplicate objects
+    dedup_objs2: dict[str, Any] = {}
+    for o in (musical_objects_in_span_local if 'musical_objects_in_span_local' in locals() else []):
+        dedup_objs2[getattr(o, "occurrence_id", getattr(o, "object_id", ""))] = o
+    all_objs_for_passage = list(dedup_objs2.values())
+    # Group objects for passage assignment (explicit occurrence references, overlap labeled as overlap)
+    assigned_ids: set[str] = set()
+    overview_lines, presentation_groups = _presentation_markdown(
+        all_objs_for_passage, bundle.events, getattr(bundle, 'object_components', ()), in_span_passages)
+    review_lines.extend(overview_lines)
+    (out_dir / 'presentation_groups.json').write_text(json.dumps(
+        {'version': 1, 'groups': [g.to_dict() for g in presentation_groups]}, indent=2), encoding='utf-8')
+    review_lines.extend(['<details>', '<summary>Passage relationships and individual detections</summary>', ''])
+    review_lines.append("## Musical passages — detail view")
+    review_lines.append("")
+    review_lines.append("_Each passage lists its objects chronologically, grouping simultaneous starts. Membership via explicit occurrence references; constituent overlap labeled as overlap, not asserted membership. Objects may span passage boundaries without duplication._")
+    review_lines.append("")
+    # Sort passages by start
+    sorted_passages = sorted(in_span_passages, key=lambda p: (p.start_onset, p.passage_id))
+    if sorted_passages:
+        for passage in sorted_passages:
+            loc = _record_time_range(passage, bundle.events)
+            linked = set(getattr(passage, "source_occurrence_ids", ()) or ())
+            passage_events = set(getattr(passage, "primary_event_ids", ()) or ())
+            # collect linked + overlapping
+            linked_objs = [o for o in all_objs_for_passage if _report_designation(o) == "musical_object" and getattr(o, "occurrence_id", "") in linked]
+            overlap_objs = [o for o in all_objs_for_passage if _report_designation(o) == "musical_object" and getattr(o, "occurrence_id", "") not in linked and set(getattr(o, "constituent_event_ids", None) or getattr(o, "evidence_event_ids", ())) & passage_events]
+            passage_objs = []
+            seen = set()
+            for o in linked_objs + overlap_objs:
+                oid = getattr(o, "occurrence_id", "")
+                if oid not in seen:
+                    seen.add(oid)
+                    passage_objs.append(o)
+                    assigned_ids.add(oid)
+            review_lines.append(f"### {passage.label} — {loc} (`{passage.passage_id}`)")
+            review_lines.append(f"- Location: {loc} · confidence {float(passage.confidence):.2f} · linked {len(linked_objs)} · overlapping {len(overlap_objs)}")
+            if not passage_objs:
+                review_lines.append("- No musical objects linked or overlapping this passage in selected span.")
+                review_lines.append("")
+                continue
+            # Group by onset within passage
+            groups_pass: dict[Any, list] = _dd2(list)
+            for o in passage_objs:
+                groups_pass[getattr(o, "start_onset", None)].append(o)
+            for lst in groups_pass.values():
+                lst.sort(key=lambda x: (getattr(x, "hand", None) or "zzz", getattr(x, "object_id", ""), getattr(x, "occurrence_id", "")))
+            ordered_pass_groups = sorted(groups_pass.items(), key=lambda kv: (kv[0] is None, kv[0] if kv[0] is not None else Fraction(9999)))
+            for onset, objs in ordered_pass_groups:
+                onset_label = _score_time_label(onset, bundle.events) if onset is not None else "measure/beat unavailable"
+                if len(objs) > 1:
+                    review_lines.append(f"- **{onset_label} · {len(objs)} simultaneous**")
+                else:
+                    review_lines.append(f"- **{onset_label}**")
+                for o in objs:
+                    oid = getattr(o, "occurrence_id", "")
+                    is_linked = oid in linked
+                    tag = "linked" if is_linked else "overlap"
+                    label = getattr(o, "label", getattr(o, "object_id", ""))
+                    hand = getattr(o, "hand", None) or "both"
+                    loc_obj = _record_time_range(o, bundle.events)
+                    extra = ""
+                    if o.object_id in ("chord_landing", "leap_to_chord"):
+                        dep = o.payload.get("departure_event_ids") or []
+                        dest = o.payload.get("destination_event_ids") or []
+                        subtype = o.payload.get("destination_subtype") or ("octave" if o.payload.get("destination_is_octave") else "other_chord")
+                        dep_str = ", ".join(dep[:2]) if dep else "unresolved"
+                        dest_str = ", ".join(dest[:3]) if dest else "unknown"
+                        horiz = o.payload.get("horizontal_movement_semitones")
+                        vert = o.payload.get("vertical_span_semitones") or o.payload.get("span_semitones")
+                        extra = f" | Departure: {dep_str} | Destination: {dest_str} ({subtype}) H:{horiz} V:{vert}"
+                    review_lines.append(f"  - **{label}** (`{o.object_id}`) · {hand} · {loc_obj} · {tag} · `{oid}` · conf {float(o.confidence):.2f}{extra}")
+                    # evidence/uncertainty
+                    prim = list(getattr(o, 'constituent_event_ids', None) or getattr(o, 'evidence_event_ids',()))[:2]
+                    review_lines.append(f"    - Constituents: {', '.join(prim) if prim else '—'} · caveats: {', '.join(getattr(o,'caveats',()) or ['none'])}")
+            review_lines.append("")
+        # Unassigned objects
+        unassigned = [o for o in all_objs_for_passage if _report_designation(o) == "musical_object" and getattr(o, "occurrence_id", "") not in assigned_ids]
+        if unassigned:
+            review_lines.append("### Unassigned musical objects")
+            review_lines.append("_Objects not linked to or overlapping any passage in this span — still accessible here._")
+            groups_un = _dd2(list)
+            for o in sorted(unassigned, key=lambda o: (o.start_onset, o.occurrence_id)):
+                groups_un[getattr(o, "start_onset", None)].append(o)
+            for lst in groups_un.values():
+                lst.sort(key=lambda x: (getattr(x, "hand", None) or "zzz", getattr(x, "object_id", "")))
+            ordered_un = sorted(groups_un.items(), key=lambda kv: (kv[0] is None, kv[0] if kv[0] is not None else Fraction(9999)))
+            for onset, objs in ordered_un:
+                label = _score_time_label(onset, bundle.events) if onset is not None else "measure/beat unavailable"
+                for o in objs:
+                    review_lines.append(f"- **{o.label}** (`{o.object_id}`) · { _record_time_range(o, bundle.events)} · `{o.occurrence_id}`")
+            review_lines.append("")
+    else:
+        review_lines.append("_No musical passages in this span._")
+        review_lines.append("")
+        # Still show unassigned as all objects
+        unassigned_all = [o for o in all_objs_for_passage if _report_designation(o) == "musical_object"]
+        if unassigned_all:
+            review_lines.append("### Unassigned (all) musical objects")
+            for o in sorted(unassigned_all, key=lambda o: (o.start_onset, o.occurrence_id)):
+                review_lines.append(f"- {o.label} `{o.occurrence_id}`")
+            review_lines.append("")
+
+    review_lines.extend(['</details>', '', '<details>', '<summary>Flat chronological object list — secondary</summary>', ''])
+    review_lines.append("## Flat chronological object list — secondary")
+    review_lines.append("_Complete object list chronologically, grouping simultaneous starts; independent of passage grouping._")
+    review_lines.append("")
+    # Rebuild flat chronological for secondary (same as before but now secondary)
+    chrono_objs2 = list(dedup_objs2.values())
+    try:
+        from gradus.score_understanding.local_inspection import BROAD_FAMILIES as _BROAD2
+    except Exception:
+        _BROAD2 = set()
+    def _w2(o):
+        nums = getattr(o, "measure_numbers", ()) or ()
+        ints = []
+        for m in nums:
+            try: ints.append(int(str(m)))
+            except Exception: continue
+        if ints: return max(ints)-min(ints)+1
+        ms = getattr(o, "measure_start", None); me = getattr(o, "measure_end", None)
+        if ms is not None and me is not None:
+            try: return int(me)-int(ms)+1
+            except Exception: return 1
+        return 1
+    flat_main = [o for o in chrono_objs2 if _report_designation(o) == "musical_object"]
+    flat_groups: dict[Any, list] = _dd2(list)
+    for o in flat_main:
+        flat_groups[getattr(o, "start_onset", None)].append(o)
+    for lst in flat_groups.values():
+        lst.sort(key=lambda x: (getattr(x, "hand", None) or "zzz", getattr(x, "object_id", "")))
+    ordered_flat = sorted(flat_groups.items(), key=lambda kv: (kv[0] is None, kv[0] if kv[0] is not None else Fraction(9999)))
+    for onset, objs in ordered_flat:
+        onset_s = _score_time_label(onset, bundle.events) if onset is not None else "measure/beat unavailable"
+        review_lines.append(f"- **{onset_s} · {len(objs)} object(s)**")
+        for o in objs:
+            review_lines.append(f"  - {o.label} (`{o.object_id}`) · { _record_time_range(o, bundle.events)}")
+    review_lines.append("")
+    review_lines.append("## Passages & units overview (secondary summary)")
     if not featured_chunks and in_span_passages:
-        # Native passage summary when no legacy high-signal chunks
-        review_lines.append(f"- Native passages in span: {len(in_span_passages)} — e.g., {', '.join(p.label for p in in_span_passages[:3])}")
-        review_lines.append(f"- Native units in span: {len(in_span_units)} — small overlapping selections (≤4 onsets, overlap 1, chord-together, heuristic caveat preserved)")
-        # show bridging
+        review_lines.append(f"- Passages in span: {len(in_span_passages)} — e.g., {', '.join(p.label for p in in_span_passages[:3])}")
+        review_lines.append(f"- Units in span: {len(in_span_units)} — small overlapping selections")
         bridging = [u for u in in_span_units if len(getattr(u, 'source_occurrence_ids', [])) >= 2]
         if bridging:
-            review_lines.append(f"- Bridging units: {len(bridging)} units span ≥2 occurrences (cross-object)")
+            review_lines.append(f"- Bridging units: {len(bridging)} units span ≥2 occurrences")
         summary_bullets = []
     else:
         summary_bullets = _generate_passage_summary_lines(featured_chunks, local_musical_objects, a, b)
@@ -2768,20 +3353,28 @@ def run(
     if full_passage_snippet and full_passage_snippet.get("musicxml"):
         review_lines.append("")
         review_lines.append(f"Full-passage notation: `{full_passage_snippet.get('musicxml')}`" + (f" · render `{full_passage_snippet.get('render')}`" if full_passage_snippet.get('render') else ""))
-    review_lines.extend(["", "## Musical passages"])
+    review_lines.append("")
+    review_lines.append("## Analytical findings")
+    for designation, heading in (("object_attribute", "Object attributes"), ("musical_relationship", "Musical relationships"), ("unsupported_physical", "Unsupported physical interpretations (legacy)")):
+        findings = sorted((o for o in all_objs_for_passage if _report_designation(o) == designation), key=lambda o: (o.start_onset, o.occurrence_id))
+        if findings:
+            review_lines.append(f"### {heading}")
+            for finding in findings:
+                review_lines.append(f"- **{finding.label}** — {_record_time_range(finding, bundle.events)}; linked occurrences: {', '.join(finding.related_occurrence_ids) or 'unresolved association'}; `{finding.occurrence_id}`")
+    review_lines.append("")
+    review_lines.append("## Musical passages (secondary, collapsed in HTML)")
     for passage in in_span_passages:
-        review_lines.append(f"- **{passage.label}** `{passage.passage_id}` — {len(passage.primary_event_ids)} primary events; units: {', '.join(passage.practice_unit_ids) or 'none'}")
-    review_lines.extend(["", "## Practice units"])
+        review_lines.append(f"- **{passage.label}** `{passage.passage_id}` — {_record_time_range(passage, bundle.events)}; {len(passage.primary_event_ids)} primary events; units: {', '.join(passage.practice_unit_ids) or 'none'}")
+    review_lines.append("")
+    review_lines.append("## Practice units (secondary, collapsed in HTML)")
     for unit in in_span_units:
         review_lines.append(f"- **{unit.label}** `{unit.unit_id}` — {unit.kind}; boundary: {unit.boundary_reason or 'size policy'}; events: {', '.join(unit.primary_event_ids)}; occurrences: {', '.join(unit.source_occurrence_ids) or 'none'}; caveats: {', '.join(unit.caveats) or 'none'}")
-    # High-Signal Practice Chunks
     review_lines.append("")
     review_lines.append("## High-Signal Practice Chunks")
     if not featured_chunks:
         review_lines.append("")
         review_lines.append("No high-signal local chunks in this span — see Debug Appendix for fallback/background.")
     else:
-        # Sort featured by onset (already) and show each with why/source
         for ch in featured_chunks:
             why = _chunk_why_line(ch)
             src_ids = ", ".join(ch.source_object_ids) if getattr(ch, "source_object_ids", None) else "—"
@@ -2789,7 +3382,6 @@ def run(
             meas = "/".join(ch.measure_numbers) if ch.measure_numbers else "?"
             traits = ", ".join(ch.traits) if ch.traits else "—"
             afford = ", ".join(ch.practice_affordances) if ch.practice_affordances else "—"
-            # compact payload extras
             payload = ch.payload or {}
             payload_bits = []
             if payload.get("interval_pattern"):
@@ -2812,7 +3404,6 @@ def run(
                 review_lines.append(f"- Snippet: primary `{arts.get('primary_musicxml')}`" + (f" · render `{arts.get('primary_render')}`" if arts.get("primary_render") else ""))
             if arts.get("primary_context_musicxml"):
                 review_lines.append(f"  - primary+context `{arts.get('primary_context_musicxml')}`")
-    # Native passages/units (always shown)
     review_lines.append("")
     review_lines.append("## Native Musical Passages & Practice Units")
     if in_span_passages:
@@ -2831,13 +3422,11 @@ def run(
             review_lines.append(f"  - `{u.unit_id}` — {u.label} / {u.hand or 'both'} · {len(u.primary_event_ids)} primary · occurrences: {occ} · caveats: {', '.join(u.caveats) or '—'} · span {u.start_onset}→{u.end_onset}")
         if len(in_span_units) > 6:
             review_lines.append(f"  - … +{len(in_span_units)-6} more units")
-        # Show bridging example
         bridging = [u for u in in_span_units if len(getattr(u, 'source_occurrence_ids', [])) >= 2]
         if bridging:
             review_lines.append(f"  - Bridging example: `{bridging[0].unit_id}` spans {len(bridging[0].source_occurrence_ids)} occurrences")
     else:
         review_lines.append("- No units in span.")
-    # Supporting Musical Objects
     review_lines.append("")
     review_lines.append("## Supporting Musical Objects")
     if not supporting_objects:
@@ -2855,61 +3444,15 @@ def run(
             hand = o.hand or "both"
             payload_sum = _compact_payload_summary(o)
             caveats_s = ",".join(o.caveats) if o.caveats else "—"
-            # keep label concise
             object_label = o.label
             if len(object_label) > 40:
                 object_label = object_label[:37] + "…"
             review_lines.append(f"| `{o.object_id}` | {object_label} | {hand} | m.{meas} | {o.confidence:.2f} | {payload_sum} (caveats: {caveats_s}) |")
-    # Chunk Hierarchy
-    review_lines.append("")
-    review_lines.append("## Chunk Hierarchy")
-    if not featured_chunks:
-        review_lines.append("")
-        review_lines.append("No high-signal hierarchy — all chunks are background/fallback (see Debug Appendix).")
-    else:
-        # Build parent->children among featured
-        featured_by_id = {c.chunk_id: c for c in featured_chunks}
-        # also consider phrase parent linking to hidden? but show only featured links
-        # top-level featured = those without parent in featured set
-        top_featured = [c for c in featured_chunks if not c.parent_chunk_id or c.parent_chunk_id not in featured_by_id]
-        if not top_featured:
-            top_featured = featured_chunks[:1]
-        review_lines.append("")
-        for parent in sorted(top_featured, key=lambda c: c.start_onset):
-            meas = "/".join(parent.measure_numbers) if parent.measure_numbers else "?"
-            review_lines.append(f"- **{parent.label}** `{parent.chunk_id}` ({parent.kind}, {parent.hand or 'both'}, m.{meas})")
-            children = [featured_by_id[cid] for cid in parent.child_chunk_ids if cid in featured_by_id]
-            if children:
-                for child in sorted(children, key=lambda c: c.start_onset):
-                    cmeas = "/".join(child.measure_numbers) if child.measure_numbers else "?"
-                    why_c = _chunk_why_line(child)
-                    review_lines.append(f"  - ↳ **{child.label}** `{child.chunk_id}` ({child.kind}, {child.hand or 'both'}, m.{cmeas}) — {why_c}")
-            else:
-                # also list child ids even if hidden? show count
-                if parent.child_chunk_ids:
-                    # show hidden children hint
-                    hidden_child_ids = [cid for cid in parent.child_chunk_ids if cid not in featured_by_id]
-                    if hidden_child_ids:
-                        review_lines.append(f"  - (children present but background/hidden: {', '.join(hidden_child_ids[:3])}{' …' if len(hidden_child_ids)>3 else ''})")
-                    else:
-                        review_lines.append(f"  - (no children — leaf)")
-                else:
-                    review_lines.append(f"  - (no children — leaf)")
-        # If any featured orphan not in hierarchy (no parent, not top?), list them
-        listed_ids = {c.chunk_id for c in top_featured} | {cid for p in top_featured for cid in p.child_chunk_ids if cid in featured_by_id}
-        orphans = [c for c in featured_chunks if c.chunk_id not in listed_ids]
-        if orphans:
-            review_lines.append("")
-            review_lines.append("Other high-signal chunks not in above tree:")
-            for o in sorted(orphans, key=lambda c: c.start_onset):
-                meas = "/".join(o.measure_numbers) if o.measure_numbers else "?"
-                review_lines.append(f"- **{o.label}** `{o.chunk_id}` ({o.kind}, {o.hand or 'both'}, m.{meas}) — {_chunk_why_line(o)}")
-    # Debug Appendix
+    # Add chunk hierarchy etc. – reuse existing helper tails for brevity (background, diagnostics, snippets, raw events)
     review_lines.append("")
     review_lines.append("## Debug Appendix")
     review_lines.append("")
     review_lines.append("Background/fallback chunks, diagnostics, snippet inventory, and raw events are here to keep the main narrative readable.")
-    # Background chunks
     review_lines.append("")
     review_lines.append("### Background / Fallback Chunks")
     if not hidden_chunks:
@@ -2923,7 +3466,6 @@ def run(
             if len(ch.measure_numbers) > 6:
                 meas += f"… ({len(ch.measure_numbers)} measures total)"
             review_lines.append(f"- `{ch.chunk_id}` ({ch.kind}, {ch.hand or 'both'}) — m.{meas} — traits: {', '.join(ch.traits) or '—'} — conf {ch.confidence:.2f} — caveats: {', '.join(ch.caveats) or '—'}")
-    # Diagnostics
     review_lines.append("")
     review_lines.append("### Diagnostics")
     if diagnostics:
@@ -2932,7 +3474,6 @@ def run(
     else:
         review_lines.append("")
         review_lines.append("— none —")
-    # Snippet inventory
     review_lines.append("")
     review_lines.append("### Snippet Inventory")
     if in_span_chunks_all:
@@ -2947,8 +3488,7 @@ def run(
         review_lines.append("")
         review_lines.append("No snippets (no chunks).")
     if full_passage_snippet and full_passage_snippet.get("musicxml"):
-        review_lines.append(f"- Full passage: `{full_passage_snippet.get('musicxml')}`" + (f" render `{full_passage_snippet.get('render')}`" if full_passage_snippet.get("render") else f" diag {full_passage_snippet.get('render_diagnostic') or '—'}"))
-    # Raw events (collapsed)
+        review_lines.append(f"- Full passage: `{full_passage_snippet.get('musicxml')}`" + (f" render `{full_passage_snippet.get('render')}`" if full_passage_snippet.get('render') else f" diag {full_passage_snippet.get('render_diagnostic') or '—'}"))
     review_lines.append("")
     review_lines.append("### Raw Events (in-span, truncated)")
     if in_span_events:
@@ -2962,33 +3502,54 @@ def run(
     else:
         review_lines.append("")
         review_lines.append("No events in span.")
-    # Chunks.json linkage
     review_lines.append("")
     review_lines.append("### Payload Pointers")
     review_lines.append("")
     review_lines.append("- Machine payload: `chunks.json` (events, practice_chunks, musical_objects_in_span, snippet_artifacts, full_passage_snippet)")
     review_lines.append("- Interactive view: `index.html`")
-    review_lines.append(f"- `musical_objects_in_span` total: {len(musical_objects_in_span_local)} · local high-signal: {len(supporting_objects)}")
-    if in_span_passages or in_span_units or not in_span_chunks_all:
-        review_lines = [
-            f"# Musical Passage and Practice Unit Review — Measures {a}-{b}", "",
-            f"Source: {label} (`{src}`)",
-            f"In span: {len(in_span_events)} events, {len(in_span_passages)} passages, {len(in_span_units)} units", "",
-            *_parts_overview_lines(bundle, a, b, in_span_events, onset_start, onset_end),
-            "## Musical passages",
-        ]
-        for passage in in_span_passages:
-            review_lines.append(f"- **{passage.label}** `{passage.passage_id}` — primary events: {', '.join(passage.primary_event_ids)}; units: {', '.join(passage.practice_unit_ids) or 'none'}")
-        review_lines.extend(["", "## Practice units"])
-        for unit in in_span_units:
-            review_lines.append(f"- **{unit.label}** `{unit.unit_id}` — {unit.kind}; boundary: {unit.boundary_reason or 'size policy'}; events: {', '.join(unit.primary_event_ids)}; occurrences: {', '.join(unit.source_occurrence_ids) or 'none'}; caveats: {', '.join(unit.caveats) or 'none'}")
-        review_lines.extend(["", "## Diagnostics", *[f"- {d}" for d in diagnostics], "", "Interactive evidence and notation links: `index.html`", "Native records and snippet links: `chunks.json`"])
-    else:
-        heading_end = review_lines.index("") + 1
-        review_lines[heading_end:heading_end] = ["", *_parts_overview_lines(bundle, a, b, in_span_events, onset_start, onset_end)]
-    (out_dir / "review.md").write_text("\n".join(review_lines), encoding="utf-8")
+    # For window scope add truncation note already via scope line; also ensure report mentions truncation
+    review_lines.extend(['', '</details>'])
+    markdown = "\n".join(review_lines)
+    if object_notation_inventory is not None:
+        markdown = embed_object_notation_markdown(markdown, object_notation_inventory)
+    (out_dir / "review.md").write_text(markdown, encoding="utf-8")
 
-    return out_dir
+
+# ---------------------------------------------------------------------------
+# Main run
+# ---------------------------------------------------------------------------
+
+def run(
+    source: str | Path,
+    measures: str,
+    output_dir: str | Path,
+    flagged: str | None = None,
+    source_label: str | None = None,
+    max_chunks: int | None = None,
+    include_context: bool = False,
+) -> Path:
+    src = Path(source)
+    if not src.is_absolute():
+        src = REPO_ROOT / src
+    if not src.exists():
+        raise FileNotFoundError(f"source not found: {src}")
+    # Normalize and extract whole score
+    doc = load_musicxml_document(src)
+    score = build_score_ir(doc)
+    bundle = build_semantic_bundle(score)
+    # Delegate to reusable renderer (whole-score extraction filtered for presentation)
+    label = source_label or str(src.name)
+    return render_review(
+        bundle,
+        source=src,
+        source_label=label,
+        measures=measures,
+        output_dir=output_dir,
+        flagged=flagged,
+        max_chunks=max_chunks,
+        include_context=include_context,
+        analysis_scope="whole_score_excerpt",
+    )
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:

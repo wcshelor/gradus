@@ -95,6 +95,13 @@ Review `review.md` top now shows distinct parts with `m./beat` start→end (actu
 
 The corrected scalar/interval-character path now retains simultaneous voice occurrences, splits before recognition at relevant rests, uses full constituent durations, and exposes register-ranked alternatives with unresolved roles. Paired written marking spans preserve interior tie endpoints; unmatched or ambiguous markings appear in bundle diagnostics. Slurs covering fewer than four candidate onsets remain articulation evidence. This policy does not establish pianist-approved phrases or infer voice-leading through crossings. Component anatomy uses constituent notes rather than pooled context.
 
+**Current policy revision (2026-10-29):** see [musical-part detection policy](semantic_detection_policy.md)
+for scoped line tokens, cross-voice continuity candidates, neutral mixed contours,
+marked-group parents, canonical chord arrivals and conservative pedal claims.
+The following prior description remains background; the policy page defines its
+current extensions and limitations. Fresh extraction retains historical catalog
+read compatibility while adding the neutral `melodic_line` category.
+
 **Main-melody prior (2026-10):** a strong heuristic prior for the upper RH line, combined octave doubling, and explicit inner-voice linking (see `docs/architecture.md` for full specification).
 
 - **Track a line:** upper RH line is identified via notated `(hand, staff, voice)` continuity and `ordered_events_for_stream`/`split_candidate`, not per-onset maxima; isolated high ornaments (`≥7` above neighbors while second rank stays `≤2` from neighbors, or grace) are excluded with `isolated_high_ornament_excluded` uncertainty; hand/register are priors, not guarantees.
@@ -223,3 +230,14 @@ artifacts/score_understanding/semantic_breakdown/clair_de_lune_current/
   traits.
 - Keep historical demo renames and documentation cleanup in a separate commit
   from practice-chunk behavior changes.
+
+
+### Source-backed parents and audit closure (2026-11-03)
+
+`src/gradus/score_understanding/source_groups.py` adds source-marked/slur and
+complete-beam parent passages and practice selections, preserving full span
+provenance across clipped windows. Local MusicalObject occurrences remain exact
+children. Review hierarchy and source-beam repetition are described in
+[presentation groups](presentation_groups.md); concrete fixes/statuses are in
+[audit resolution](audit_resolution_2026-11-03.md). Current review evidence is
+`artifacts/runs/audit_fixes_2026-11-03/`.

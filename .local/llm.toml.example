@@ -1,0 +1,13 @@
+# Example LLM config for Gradus assistant — copy to .local/llm.toml and fill.
+# Never commit real keys. All values also readable from env vars (env wins).
+# Supported providers: fake | openai (ChatGPT) | anthropic (Claude) | local (Ollama/LMStudio)
+
+provider = "fake"                 # or "openai" | "anthropic" | "local"
+model = "gpt-4o-mini"             # openai: gpt-4o-mini, gpt-4o; anthropic: claude-3-5-sonnet-20241022; local: llama3.1, qwen2.5, mistral
+base_url = "https://api.openai.com/v1"  # local: http://localhost:11434/v1 (Ollama) or http://localhost:1234/v1 (LM Studio)
+# api_key = "sk-..."               # prefer env: OPENAI_API_KEY / ANTHROPIC_API_KEY / GRADUS_LLM_BASE_URL
+
+# Env var equivalents (take precedence):
+#   GRADUS_LLM_PROVIDER, GRADUS_LLM_MODEL, GRADUS_LLM_BASE_URL
+#   OPENAI_API_KEY or GRADUS_OPENAI_API_KEY
+#   ANTHROPIC_API_KEY or GRADUS_ANTHROPIC_API_KEY

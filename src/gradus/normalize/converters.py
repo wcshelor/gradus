@@ -169,11 +169,15 @@ def _parse_document(document: MusicXMLDocument) -> _ParsedScore:
     if selected_part is None:
         return _ParsedScore(ScoreIR(source_path=document.source_path, diagnostics=diagnostics), [])
 
+    selected_part_id = selected_part.get("id")
+    selected_part_name = part_names.get(selected_part_id or "", "") if selected_part_id else None
     score = ScoreIR(
         source_path=document.source_path,
         title=_score_title(root),
         composer=_score_composer(root),
         diagnostics=diagnostics,
+        selected_part_id=selected_part_id,
+        selected_part_name=selected_part_name,
     )
 
     _parse_part(selected_part, score)
@@ -455,6 +459,9 @@ def _parse_written_note(
         slur_continuation=slur_cont,
         phrase_start_numbers=phrase_start_nums,
         phrase_stop_numbers=phrase_stop_nums,
+        beams=tuple((beam.get('number', '1'), (beam.text or '').strip())
+                    for beam in child if beam.tag.rsplit('}', 1)[-1] == 'beam'),
+        print_object=child.get('print-object', 'yes') != 'no',
     )
 
 

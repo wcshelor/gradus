@@ -196,6 +196,13 @@ def build_semantic_bundle(
     t = _time.monotonic() if stage_timings is not None else 0.0
     try:
         passages, units = build_practice_structure(bundle)
+        from .source_groups import build_source_groups
+        source_passages, source_units = build_source_groups(bundle, score)
+        units = (*units, *source_units)
+        source_passages = tuple(replace(p, practice_unit_ids=tuple(
+            u.unit_id for u in units if set(u.primary_event_ids) <= set(p.primary_event_ids)))
+            for p in source_passages)
+        passages = (*passages, *source_passages)
     except Exception as exc:
         passages, units = (), ()
         bundle = replace(bundle, diagnostics=bundle.diagnostics + (f"practice_structure_error: {type(exc).__name__}: {exc}",))

@@ -10,6 +10,7 @@ where possible and falls back to direct ScoreEvent analysis.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from fractions import Fraction
 from typing import Any
 
@@ -202,9 +203,9 @@ def _candidate_melodic_objects(events, spans, scalar=False):
                         runs.append((start, end + 1, "ascending_scalar_run" if iv > 0 else "descending_scalar_run"))
                     start = end
             else:
-                ratio = sum(abs(iv) <= 2 for iv in intervals) / len(intervals)
-                if ratio >= .7 or ratio <= .3:
-                    runs.append((0, len(segment), "stepwise_melody" if ratio >= .7 else "intervallic_melody"))
+                ratio = sum(0 < abs(iv) <= 2 for iv in intervals) / max(1, sum(iv != 0 for iv in intervals))
+                oid = "repeated_note_melody" if not any(intervals) else "stepwise_melody" if ratio >= .7 else "intervallic_melody" if ratio <= .3 else "melodic_line"
+                runs.append((0, len(segment), oid))
             for start, end, oid in runs:
                 chosen = segment[start:end]
                 members = tuple(e for group, _ in chosen for e in sorted(group, key=lambda e: (e.pitch_midi, e.event_id)))
@@ -217,7 +218,7 @@ def _candidate_melodic_objects(events, spans, scalar=False):
                                   if set(span.start_event_ids + span.stop_event_ids) & set(ids)]
                 payload = {"stream_voice": voice, "stream_staff": staff, "candidate_lane": lane,
                            "role": "unresolved", "steps": len(chosen),
-                           "direction": "up" if pitches[end-1] > pitches[start] else "down",
+                           "direction": "up" if pitches[end-1] > pitches[start] else "down" if pitches[end-1] < pitches[start] else "repeat",
                            "interval_pattern": tuple(intervals[start:end-1]),
                            "boundary_start_reason": start_reason if start == 0 else "scalar_character_change",
                            "boundary_end_reason": end_reason if end == len(segment) else "scalar_character_change",
@@ -302,35 +303,22 @@ def _detect_broken_arpeggiated(events: list[ScoreEvent], tokens: list[DerivedTok
                                    {"type": g.payload.get("type"), "interval_pattern": g.payload.get("interval_pattern") or g.payload.get("interval_pattern")}, caveat, "arpeggio_gesture")
                 if obj:
                     out.append(obj)
-    # Direct from melodic intervals of 3-7 semitones (thirds through fifths — covers broken-chord/arpeggiated cells like 7,5,4)
-    # Generic: arpeggiated figures use intervals 3-7 rather than 1-2 scalar steps; distinguish via interval size.
-    for hand in ("right", "left"):
-        mels = sorted([t for t in tokens if t.hand == hand and t.kind == "melodic_interval"], key=lambda t: t.start_onset)
-        run: list[DerivedToken] = []
-        for tok in mels:
-            iv = abs(tok.payload.get("interval_semitones", 0))
-            if 3 <= iv <= 7:
-                run.append(tok)
-            else:
-                if len(run) >= 3 and not any(o.hand == hand and abs(o.start_onset - run[0].start_onset) < Fraction(1) for o in out):
-                    ms, me, mns = _merge_measure_numbers(run)  # type: ignore[arg-type]
-                    ev = tuple(eid for t in run for eid in t.evidence_event_ids)
-                    tids = tuple(t.token_id for t in run)
-                    start = run[0].start_onset
-                    end = run[-1].end_onset
-                    obj = _make_object("broken_chord_accompaniment", hand, start, end, ms, me, mns, ev, tids, (), 0.58, {"interval_pattern": tuple(t.payload.get("interval_semitones") for t in run)}, ("heuristic_only_no_harmony",), "melodic_third_run")
-                    if obj:
-                        out.append(obj)
-                run = []
-        if len(run) >= 3 and not any(o.hand == hand and abs(o.start_onset - run[0].start_onset) < Fraction(1) for o in out):
-            ms, me, mns = _merge_measure_numbers(run)  # type: ignore[arg-type]
-            ev = tuple(eid for t in run for eid in t.evidence_event_ids)
-            tids = tuple(t.token_id for t in run)
-            start = run[0].start_onset
-            end = run[-1].end_onset
-            obj = _make_object("broken_chord_accompaniment", hand, start, end, ms, me, mns, ev, tids, (), 0.58, {"interval_pattern": tuple(t.payload.get("interval_semitones") for t in run)}, ("heuristic_only_no_harmony",), "melodic_third_run")
-            if obj:
-                out.append(obj)
+    from .semantic_policy import interval_runs
+    for (hand, staff, voice, lane), run in interval_runs(tokens, lambda iv: 3 <= iv <= 7):
+        if len(run) < 3:
+            continue
+        ids = tuple(dict.fromkeys(eid for token in run for eid in token.evidence_event_ids))
+        if any(set(o.constituent_event_ids) == set(ids) for o in out):
+            continue
+        ms, me, mns = _merge_measure_numbers(run)
+        obj = _make_object("broken_chord_accompaniment", hand, run[0].start_onset, run[-1].end_onset,
+                           ms, me, mns, ids, tuple(t.token_id for t in run), (), .58,
+                           {"interval_pattern": tuple(t.payload['interval_semitones'] for t in run),
+                            "stream_staff": staff, "stream_voice": voice, "candidate_lane": lane},
+                           ("heuristic_only_no_harmony",), "scoped_broken_chord_cell")
+        if obj:
+            out.append(obj)
+
     return out
 
 
@@ -382,109 +370,119 @@ def _detect_alberti_bass(events: list[ScoreEvent], tokens: list[DerivedToken], g
     return out
 
 
-def _detect_leap_to_chord_and_landing(events: list[ScoreEvent], tokens: list[DerivedToken], gestures: list[Gesture]) -> list[MusicalObject]:
-    out: list[MusicalObject] = []
-    # Use bass_to_chord gestures for leap_to_chord high confidence — but only if gesture represents a genuine difficult leap
-    for g in gestures:
-        if g.kind == "bass_to_chord":
-            movement = g.payload.get("movement")
-            # movement may be None or small; require at least 7 semitones for true leap_to_chord
-            try:
-                mv = abs(int(movement)) if movement is not None else None
-            except Exception:
-                mv = None
-            # Check target chord size from gesture's chord payload or from evidence: look up chord token span/note_count via gesture evidence is not directly available, so check gesture confidence and movement
-            # Require movement >=7; stricter for promotional confidence
-            if mv is not None and mv < 7:
-                # Still allow chord_landing from this gesture, but not leap_to_chord
-                obj2 = _make_object("chord_landing", g.hand, g.start_onset, g.end_onset, g.measure_start, g.measure_end, g.measure_numbers,
-                                    g.evidence_event_ids, g.token_ids, (g.gesture_id,), float(g.confidence) * 0.82, {"chord_shape": g.payload.get("chord_shape")}, (), "bass_to_chord_as_landing")
-                if obj2:
-                    out.append(obj2)
-                continue
-            obj = _make_object("leap_to_chord", g.hand, g.start_onset, g.end_onset, g.measure_start, g.measure_end, g.measure_numbers,
-                               g.evidence_event_ids, g.token_ids, (g.gesture_id,), float(g.confidence) * 0.9,
-                               {"movement": g.payload.get("movement"), "chord_shape": g.payload.get("chord_shape")}, (), "bass_to_chord_gesture")
-            if obj:
-                out.append(obj)
-            # chord_landing also from same gesture
-            obj2 = _make_object("chord_landing", g.hand, g.start_onset, g.end_onset, g.measure_start, g.measure_end, g.measure_numbers,
-                                g.evidence_event_ids, g.token_ids, (g.gesture_id,), float(g.confidence) * 0.82, {"chord_shape": g.payload.get("chord_shape")}, (), "bass_to_chord_as_landing")
-            if obj2:
-                out.append(obj2)
-    # Direct leap + chord detection per hand — only genuine leaps and real chords
-    for hand in ("right", "left"):
-        leaps = [t for t in tokens if t.hand == hand and t.kind == "leap" and abs(t.payload.get("interval_semitones", 0) or 0) >= 7]
-        chords = [t for t in tokens if t.hand == hand and t.kind in ("chord_shape", "harmonic_simultaneity") and (t.payload.get("note_count", 0) >= 3 or t.payload.get("span_semitones", 0) >= 7)]
-        for leap in leaps:
-            for chord in chords:
-                gap = chord.start_onset - leap.end_onset
-                if chord.start_onset >= leap.end_onset and gap <= Fraction(1):
-                    # Stricter window for minimal leap (7 semitones)
-                    if abs(leap.payload.get("interval_semitones", 0) or 0) == 7 and gap > Fraction(1, 2):
-                        continue
-                    # avoid duplicates already covered
-                    if any(o.hand == hand and o.start_onset == leap.start_onset and "leap_to_chord" == o.object_id for o in out):
-                        continue
-                    ms, me, mns = _merge_measure_numbers([leap, chord])  # type: ignore[arg-type]
-                    ev = tuple(dict.fromkeys(list(leap.evidence_event_ids) + list(chord.evidence_event_ids)))
-                    tids = (leap.token_id, chord.token_id)
-                    obj = _make_object("leap_to_chord", hand, leap.start_onset, chord.end_onset, ms, me, mns, ev, tids, (), 0.62,
-                                       {"movement_semitones": leap.payload.get("interval_semitones") or leap.payload.get("movement_semitones") or leap.payload.get("shift_semitones"),
-                                        "span": chord.payload.get("span_semitones")}, ("heuristic_only",), "leap_plus_chord")
-                    if obj:
-                        out.append(obj)
-                # chord_landing: chord preceded by any melodic movement within 2 quarters
-                # handled below broader
-        # chord_landing generic: any chord with prior movement within 2 quarters
-        chord_tokens = chords
-        move_tokens = [t for t in tokens if t.hand == hand and t.kind in ("melodic_interval", "leap", "hand_movement", "register_shift")]
-        for ch in chord_tokens:
-            has_prior = any(t.end_onset <= ch.start_onset and ch.start_onset - t.end_onset <= Fraction(2) for t in move_tokens)
-            if has_prior and not any(o.hand == hand and o.start_onset == ch.start_onset and o.object_id == "chord_landing" for o in out):
-                # For landing, span is chord alone but evidence includes prior movement for causality? Keep evidence as chord alone to stay concrete
-                obj2 = _make_object("chord_landing", hand, ch.start_onset, ch.end_onset, ch.measure_start, ch.measure_end, ch.measure_numbers,
-                                    ch.evidence_event_ids, (ch.token_id,), (), 0.58, {"span_semitones": ch.payload.get("span_semitones"), "note_count": ch.payload.get("note_count"), "preceded_by_movement": True}, (), "chord_preceded_by_movement")
-                if obj2:
-                    out.append(obj2)
-    # Deduplicate leap_to_chord: keep only the most salient leap per ~2-quarter window to avoid repeated leap-to-chord spam inside chordal textures
-    leap_objs = [o for o in out if o.object_id == "leap_to_chord"]
-    other_objs = [o for o in out if o.object_id != "leap_to_chord"]
-    if leap_objs:
-        # First dedup exact start/end/hand keep highest confidence
-        best_by_key: dict[tuple, MusicalObject] = {}
-        for o in leap_objs:
-            key = (o.hand, o.start_onset, o.end_onset)
-            prev = best_by_key.get(key)
-            if prev is None or o.confidence > prev.confidence:
-                best_by_key[key] = o
-        leap_objs = list(best_by_key.values())
-        # Then window suppression: keep largest movement per 2-quarter window
-        def _movement(o: MusicalObject) -> int:
-            mv = o.payload.get("movement") or o.payload.get("movement_semitones") or 0
-            try:
-                return abs(int(mv))
-            except Exception:
-                return 0
-        leap_objs.sort(key=lambda o: (o.start_onset, -_movement(o), -o.confidence))
-        kept: list[MusicalObject] = []
-        for o in leap_objs:
-            # check if within 4 quarters of any kept — chordal textures have repeated leaps every ~0.5-1 quarter, so wider window suppresses spam
-            is_close = False
-            for k in kept:
-                if o.hand == k.hand and abs(o.start_onset - k.start_onset) <= Fraction(4):
-                    is_close = True
-                    # keep larger movement instead
-                    if _movement(o) > _movement(k) + 2:  # significantly larger
-                        # replace kept with larger
-                        kept.remove(k)
-                        is_close = False
-                    break
-            if not is_close:
-                kept.append(o)
-        # Keep all that survive window suppression — already sparse (1 per 2 quarters)
-        leap_objs = kept
-        out = other_objs + leap_objs
+def _is_octave_destination(note_count: int | None, span: int | None, mids: tuple[int, ...] | list[int] | None) -> bool:
+    """True if destination is pure octave (2 notes, span 12, same pitch class) — not a multi-pitch chord."""
+    if mids is None:
+        return False
+    try:
+        mids_sorted = sorted([int(x) for x in mids if x is not None])
+    except Exception:
+        return False
+    if len(mids_sorted) != 2:
+        return False
+    if span != 12:
+        return False
+    if note_count is not None and note_count != 2:
+        return False
+    # same pitch class
+    return (mids_sorted[0] % 12) == (mids_sorted[1] % 12)
+
+
+def _continuity_status(dep_events: list[ScoreEvent], dest_events: list[ScoreEvent]) -> tuple[str, str]:
+    """Defensible continuity rule respecting voice/staff. Returns (status, detail)."""
+    dep_voices = {e.voice for e in dep_events if e.voice is not None}
+    dest_voices = {e.voice for e in dest_events if e.voice is not None}
+    dep_staffs = {e.staff for e in dep_events if e.staff is not None}
+    dest_staffs = {e.staff for e in dest_events if e.staff is not None}
+    dep_hands = {e.hand for e in dep_events if e.hand}
+    dest_hands = {e.hand for e in dest_events if e.hand}
+    if dep_voices & dest_voices:
+        return "strong", ""
+    if dep_staffs & dest_staffs and dep_hands == dest_hands:
+        # different voices but same staff/hand — voice ambiguity but plausible same stream
+        return "ambiguous_voice", "voice_mismatch_same_staff"
+    if dep_staffs != dest_staffs and dep_hands == dest_hands:
+        # cross-staff without voice continuity: only justified if voice continuity already checked (failed)
+        return "ambiguous_cross_staff", "cross_staff_without_voice_continuity"
+    if not dep_voices and not dest_voices:
+        return "ambiguous_voice", "voice_unavailable"
+    return "ambiguous_voice", "voice_mismatch"
+
+
+def _detect_leap_to_chord_and_landing(events, tokens, gestures):
+    """One destination component; departure/approach are supporting context.
+
+    ``leap_to_chord`` remains readable in historical payloads. Fresh extraction
+    does not create another object merely because an arrival has a large approach.
+    Group intervals describe score register movement, never exact physical motion.
+    """
+    out = []
+    notes = {e.event_id: e for e in events if not e.is_rest and e.pitch_midi is not None}
+    destinations = {}
+    for token in tokens:
+        if token.kind not in ("chord_shape", "harmonic_simultaneity"):
+            continue
+        group = tuple(notes[eid] for eid in token.evidence_event_ids if eid in notes
+                      and notes[eid].onset == token.start_onset and notes[eid].hand == token.hand)
+        if len({e.pitch_midi for e in group}) < 2:
+            continue
+        key = tuple(sorted(e.event_id for e in group))
+        destinations.setdefault(key, (group, []))[1].append(token.token_id)
+    for ids, (group, token_ids) in sorted(destinations.items()):
+        first = group[0]
+        start = min(e.onset for e in group)
+        # Select the immediately preceding attack, even when it sustains across
+        # the destination onset. Filtering by end <= start here can discard the
+        # latest attack and incorrectly fall back to an older note/chord.
+        candidates = [e for e in notes.values() if e.hand == first.hand and e.staff == first.staff
+                      and e.onset < start
+                      and (0 <= start - e.end <= 2 or 0 <= start - e.onset <= 2)]
+        departure = []
+        if candidates:
+            latest = max(e.onset for e in candidates)
+            departure = [e for e in candidates if e.onset == latest]
+        mids = sorted(e.pitch_midi for e in group)
+        dep_mids = sorted(e.pitch_midi for e in departure)
+        movement = mids[len(mids)//2]-dep_mids[len(dep_mids)//2] if dep_mids else None
+        continuity, detail = _continuity_status(departure, list(group)) if departure else ("unresolved", "departure_unresolved")
+        is_oct = _is_octave_destination(len(mids), max(mids)-min(mids), tuple(mids))
+        if is_oct and (movement is None or abs(movement) < 7):
+            continue
+        # Compare complete attacks in the destination's written stream. An
+        # overlapping note must not make us fall back to an older departure,
+        # and an intervening attack ends immediate rearticulation evidence.
+        streams = {(e.staff, e.voice) for e in group}
+        if len(streams) == 1:
+            staff, voice = next(iter(streams))
+            earlier = [e for e in notes.values() if e.hand == first.hand
+                       and e.staff == staff and e.voice == voice and e.onset < start]
+            if earlier:
+                previous_onset = max(e.onset for e in earlier)
+                previous = [e for e in earlier if e.onset == previous_onset]
+                if (max(e.end for e in previous) == start
+                        and {e.pitch_midi for e in previous} == set(mids)):
+                    continue
+        dep_ids = tuple(e.event_id for e in departure)
+        approach = {"departure_event_ids": dep_ids, "destination_event_ids": ids,
+                    "representative_group_interval_semitones": movement,
+                    "is_leap": abs(movement) >= 7 if movement is not None and continuity == "strong" else None,
+                    "continuity_status": continuity}
+        payload = {"departure_event_ids": dep_ids, "destination_event_ids": ids,
+                   "departure_unresolved": not bool(departure), "continuity_status": continuity,
+                   "horizontal_movement_semitones": movement, "vertical_span_semitones": max(mids)-min(mids),
+                   "note_count": len(mids), "destination_subtype": "octave" if is_oct else "other_chord",
+                   "destination_is_octave": is_oct, "approach": approach,
+                   "approach_start_onset": str(min(e.onset for e in departure)) if departure else None,
+                   "structural_scope": "arrival"}
+        obj = _make_object("chord_landing", first.hand, start, max(e.end for e in group),
+                           min((e.measure_index for e in group if e.measure_index is not None), default=None),
+                           max((e.measure_index for e in group if e.measure_index is not None), default=None),
+                           tuple(sorted({str(e.measure_number) for e in group if e.measure_number}, key=_measure_sort_key)),
+                           ids+dep_ids, tuple(token_ids), (), .62 if continuity == "strong" else .45,
+                           payload, (detail,) if detail and continuity != "strong" else (), "canonical_chord_arrival",
+                           constituent_event_ids=ids, context_event_ids=dep_ids)
+        if obj:
+            out.append(obj)
     return out
 
 
@@ -598,54 +596,18 @@ def _detect_stepwise_intervallic(events, tokens, gestures, *, marking_spans=None
     return _candidate_melodic_objects(events, spans)
 
 
-def _detect_sequence(events: list[ScoreEvent], tokens: list[DerivedToken], gestures: list[Gesture]) -> list[MusicalObject]:
-    out: list[MusicalObject] = []
-    # Look for pattern_repetition transposed by consistent offset (sequence)
-    for t in tokens:
-        if t.kind == "pattern_repetition":
-            pat = t.payload.get("pattern_intervals")
-            if not isinstance(pat, (tuple, list)) or len(pat) < 2:
-                continue
-            # Find another repetition with same pattern but offset in pitch (check surrounding reps)
-            # Use reps sequence to estimate transposition
-            hand = t.hand
-            reps = _rep_sequence(_events_by_hand(events, hand) if hand in ("right", "left") else [e for e in events if not e.is_rest])
-            # Find positions of pattern: we already have occurrence indices in payload? occurrence gives start index
-            # Heuristic: if pattern occurs at least twice with consistent pitch offset, it's a sequence
-            # For simplicity, if pattern_repetition confidence high and at least 2 occurrences, emit sequence
-            occ = t.payload.get("total_occurrences", 1)
-            if occ >= 2:
-                obj = _make_object("sequence", hand, t.start_onset, t.end_onset, t.measure_start, t.measure_end, t.measure_numbers,
-                                   t.evidence_event_ids, (t.token_id,), (), 0.62, {"pattern_intervals": pat, "occurrences": occ}, (), "pattern_repetition_as_sequence")
-                if obj:
-                    out.append(obj)
-    # Direct detection via interval groups: look for repeated interval pattern transposed
-    for hand in ("right", "left"):
-        reps = _rep_sequence(_events_by_hand(events, hand))
-        if len(reps) < 6:
+def _detect_sequence(events, tokens, gestures):
+    """A transposed local cell, not a complete ongoing musical part."""
+    out = []
+    for token in tokens:
+        if token.kind != 'pattern_repetition' or not token.payload.get('transposition_semitones'):
             continue
-        intervals = [reps[i + 1][1] - reps[i][1] for i in range(len(reps) - 1)]
-        # Look for pattern length 2-3 repeating with consistent offset (transposition)
-        for pat_len in (2, 3):
-            for start in range(len(intervals) - pat_len * 2 + 1):
-                pat1 = tuple(intervals[start:start + pat_len])
-                pat2 = tuple(intervals[start + pat_len:start + pat_len * 2])
-                if pat1 == pat2:
-                    # Check pitch offset between start reps
-                    offset = reps[start + pat_len][1] - reps[start][1]
-                    if offset != 0 and abs(offset) <= 12:
-                        start_onset = reps[start][0]
-                        end_onset = reps[start + pat_len * 2][0]
-                        mns = tuple(sorted({str(reps[k][4]) for k in range(start, start + pat_len * 2 + 1) if reps[k][4]}, key=_measure_sort_key))
-                        ms = reps[start][3]
-                        me = reps[start + pat_len * 2][3]
-                        ev = tuple(eid for k in range(start, start + pat_len * 2 + 1) for eid in reps[k][2])
-                        obj = _make_object("sequence", hand, start_onset, end_onset, ms, me, mns, ev, (), (), 0.55, {"pattern_intervals": pat1, "transposition": offset}, (), "interval_sequence")
-                        if obj and not any(o.hand == hand and o.start_onset == start_onset for o in out):
-                            out.append(obj)
-                        break
-            if out:
-                break
+        obj = _make_object('sequence', token.hand, token.start_onset, token.end_onset,
+                           token.measure_start, token.measure_end, token.measure_numbers,
+                           token.evidence_event_ids, (token.token_id,), (), .62,
+                           {**token.payload, 'structural_scope': 'local_cell'}, (), 'transposed_scoped_cell')
+        if obj:
+            out.append(obj)
     return out
 
 
@@ -690,29 +652,37 @@ def _detect_repeated_note_melody(events: list[ScoreEvent], tokens: list[DerivedT
 
 def _detect_chromatic_line(events: list[ScoreEvent], tokens: list[DerivedToken], gestures: list[Gesture]) -> list[MusicalObject]:
     out: list[MusicalObject] = []
-    for hand in ("right", "left"):
-        reps = _rep_sequence(_events_by_hand(events, hand))
-        if len(reps) < 3:
-            continue
-        for i in range(len(reps) - 2):
-            # Look for 3 consecutive semitone steps or frequent accidentals
-            iv1 = reps[i + 1][1] - reps[i][1]
-            iv2 = reps[i + 2][1] - reps[i + 1][1]
-            has_acc = any(e.accidental not in (None, "natural") or (e.alter is not None and e.alter != 0) for e in _events_by_hand(events, hand) if e.event_id in reps[i][2] + reps[i + 1][2] + reps[i + 2][2])
-            if (abs(iv1) == 1 and abs(iv2) == 1) or (abs(iv1) == 1 and has_acc) or (has_acc and abs(iv1) <= 2 and abs(iv2) <= 2):
-                start = reps[i][0]
-                end = reps[i + 2][0]
-                mns = tuple(sorted({str(reps[k][4]) for k in (i, i + 1, i + 2) if reps[k][4]}, key=_measure_sort_key))
-                ms = reps[i][3]
-                me = reps[i + 2][3]
-                ev = tuple(eid for k in (i, i + 1, i + 2) for eid in reps[k][2])
-                obj = _make_object("chromatic_line", hand, start, end, ms, me, mns, ev, (), (), 0.60, {"intervals": (iv1, iv2), "has_accidental": has_acc}, ("heuristic_chromatic",) if not has_acc else (), "semitone_plus_accidental")
-                if obj and not any(o.hand == hand and o.start_onset == start for o in out):
-                    out.append(obj)
-                    if len(out) >= 3:
-                        break
-        if len(out) >= 3:
-            break
+    # A line must follow one notated stream, without choosing arbitrary
+    # representatives from chords or combining simultaneous voices.
+    streams = defaultdict(list)
+    for event in events:
+        if not event.is_rest and event.pitch_midi is not None:
+            streams[(event.hand, event.staff, event.voice)].append(event)
+    for stream in streams.values():
+        groups = _group_by_onset(stream)
+        attacks = sorted(groups)
+        for i in range(len(attacks) - 2):
+            selected = [groups[t] for t in attacks[i:i + 3]]
+            if any(len(group) != 1 for group in selected):
+                continue
+            notes = [group[0] for group in selected]
+            if any(left.end < right.onset for left, right in zip(notes, notes[1:])):
+                continue
+            intervals = tuple(right.pitch_midi - left.pitch_midi for left, right in zip(notes, notes[1:]))
+            # Two successive semitone steps in one direction establish the
+            # conservative chromatic fragment; key-signature alters do not.
+            if intervals not in ((1, 1), (-1, -1)):
+                continue
+            first, last = notes[0], notes[-1]
+            mns = tuple(sorted({str(e.measure_number) for e in notes}, key=_measure_sort_key))
+            obj = _make_object("chromatic_line", first.hand, first.onset, last.end,
+                               first.measure_index, last.measure_index, mns,
+                               tuple(e.event_id for e in notes), (), (), 0.60,
+                               {"intervals": intervals, "stream_staff": first.staff, "stream_voice": first.voice},
+                               ("conservative_semitone_fragment",), "same_stream_chromatic_steps")
+            if obj:
+                out.append(obj)
+
     return out
 
 
@@ -867,15 +837,27 @@ def _detect_repeated_chord_accompaniment(events: list[ScoreEvent], tokens: list[
             continue
         # Group by pitch set
         by_pitches: dict[tuple[int, ...], list[DerivedToken]] = defaultdict(list)
+        seen_attacks = set()
+        event_map = {e.event_id: e for e in events}
         for c in chords:
+            members = [event_map[eid] for eid in c.evidence_event_ids if eid in event_map]
+            if not members or len({(e.staff, e.voice) for e in members}) != 1:
+                continue
+            # Octave/unison repetition is not evidence of chordal repetition.
+            if len({e.pitch_midi % 12 for e in members if e.pitch_midi is not None}) < 2:
+                continue
+            attack_key = (c.start_onset, tuple(sorted(e.event_id for e in members)))
+            if attack_key in seen_attacks:
+                continue
+            seen_attacks.add(attack_key)
             pcs = c.payload.get("midi_pitches") or c.payload.get("midi_pitches") or ()
             if not pcs:
                 pcs = tuple(sorted([e.pitch_midi for e in events if e.event_id in c.evidence_event_ids and e.pitch_midi is not None]))
-            key = tuple(sorted(pcs)) if pcs else ()
+            key = (members[0].staff, members[0].voice, tuple(sorted(set(pcs)))) if pcs else ()
             if key:
                 by_pitches[key].append(c)
-        for pcs, lst in by_pitches.items():
-            if len(lst) >= 2:
+        for (_, _, pcs), lst in by_pitches.items():
+            if len({t.start_onset for t in lst}) >= 2:
                 # check rhythm repetition: duration similar
                 lst_sorted = sorted(lst, key=lambda t: t.start_onset)
                 start = lst_sorted[0].start_onset
@@ -885,9 +867,9 @@ def _detect_repeated_chord_accompaniment(events: list[ScoreEvent], tokens: list[
                 ms = min(t.measure_start for t in lst_sorted if t.measure_start is not None)
                 me = max(t.measure_end for t in lst_sorted if t.measure_end is not None)
                 mns = tuple(sorted({m for t in lst_sorted for m in t.measure_numbers}, key=_measure_sort_key))
-                obj = _make_object("repeated_chord_accompaniment", hand, start, end, ms, me, mns, ev, tids, (), 0.62, {"pitches": pcs, "occurrences": len(lst)}, (), "repeated_chord_sonority")
+                obj = _make_object("repeated_chord_accompaniment", hand, start, end, ms, me, mns, ev, tids, (), 0.62, {"pitches": pcs, "occurrences": len({t.start_onset for t in lst}), "role": "unresolved"}, ("accompaniment_role_unresolved",), "repeated_chord_sonority")
                 if obj:
-                    out.append(obj)
+                    out.append(replace(obj, label="Repeated chord pattern (role unresolved)"))
                     if len(out) >= 3:
                         break
     return out
@@ -895,54 +877,51 @@ def _detect_repeated_chord_accompaniment(events: list[ScoreEvent], tokens: list[
 
 def _detect_stride_pedal_tremolo(events: list[ScoreEvent], tokens: list[DerivedToken], gestures: list[Gesture]) -> list[MusicalObject]:
     out: list[MusicalObject] = []
-    # left_hand_stride_like_motion: large register shifts between bass and chordal events in left hand
-    for hand in ("left",):
-        shifts = [t for t in tokens if t.hand == hand and t.kind in ("hand_movement", "register_shift", "leap")]
-        if len(shifts) >= 2:
-            large = [t for t in shifts if abs(t.payload.get("movement_semitones", 0) or t.payload.get("shift_semitones", 0) or t.payload.get("interval_semitones", 0)) >= 7]
-            if len(large) >= 2:
-                # Group into object spanning across shifts
-                sorted_large = sorted(large, key=lambda t: t.start_onset)
-                start = sorted_large[0].start_onset
-                end = sorted_large[-1].end_onset
-                ev = tuple(eid for t in sorted_large for eid in t.evidence_event_ids)
-                tids = tuple(t.token_id for t in sorted_large)
-                ms = min(t.measure_start for t in sorted_large if t.measure_start is not None)
-                me = max(t.measure_end for t in sorted_large if t.measure_end is not None)
-                mns = tuple(sorted({m for t in sorted_large for m in t.measure_numbers}, key=_measure_sort_key))
-                obj = _make_object("left_hand_stride_like_motion", hand, start, end, ms, me, mns, ev, tids, (), 0.60, {"large_shifts": len(large)}, (), "stride_large_shifts")
-                if obj:
-                    out.append(obj)
-    # pedal_point_accompaniment: repeated pitch while harmony changes elsewhere
-    for hand in ("right", "left"):
-        reps = _rep_sequence(_events_by_hand(events, hand))
-        if len(reps) < 4:
-            continue
-        # Find pitch that repeats at least 3 times while other hand changes
-        from collections import Counter
-        pitch_counts = Counter(r[1] for r in reps)
-        for pitch, cnt in pitch_counts.items():
-            if cnt >= 3:
-                # Check that other hand has changing harmony (at least 2 different pitches)
-                other_hand = "left" if hand == "right" else "right"
-                other_reps = _rep_sequence(_events_by_hand(events, other_hand))
-                if len(other_reps) < 2 or len({r[1] for r in other_reps}) < 2:
-                    continue
-                # Collect pedal occurrences
-                pedal_reps = [r for r in reps if r[1] == pitch]
-                start = pedal_reps[0][0]
-                end = pedal_reps[-1][0] + pedal_reps[-1][6]
-                ev = tuple(eid for r in pedal_reps for eid in r[2])
-                mns = tuple(sorted({str(r[4]) for r in pedal_reps if r[4]}, key=_measure_sort_key))
-                ms = min(r[3] for r in pedal_reps if r[3] is not None)
-                me = max(r[3] for r in pedal_reps if r[3] is not None)
-                obj = _make_object("pedal_point_accompaniment", hand, start, end, ms, me, mns, ev, (), (), 0.58, {"pedal_pitch": pitch, "occurrences": cnt}, (), "pedal_point")
-                if obj:
-                    out.append(obj)
-                    break
-        if out and out[-1].object_id == "pedal_point_accompaniment":
-            # allow one per hand
-            continue
+    # Stride requires recurring low-bass / higher-chord alternation.
+    # Large shifts or multiple token descriptions of one shift are insufficient.
+    by_staff = defaultdict(list)
+    for event in _events_by_hand(events, "left"):
+        by_staff[event.staff].append(event)
+    for staff_events in by_staff.values():
+        groups = _group_by_onset(staff_events)
+        attacks = sorted(groups)
+        for i in range(len(attacks) - 3):
+            pattern = [groups[t] for t in attacks[i:i + 4]]
+            bass1, chord1, bass2, chord2 = pattern
+            if not (len(bass1) == len(bass2) == 1):
+                continue
+            if any(len({e.pitch_midi % 12 for e in chord if e.pitch_midi is not None}) < 2
+                   or len({e.voice for e in chord}) != 1 for chord in (chord1, chord2)):
+                continue
+            if any(bass[0].pitch_midi is None or any(e.pitch_midi is None for e in chord)
+                   or min(e.pitch_midi for e in chord) - bass[0].pitch_midi < 7
+                   for bass, chord in ((bass1, chord1), (bass2, chord2))):
+                continue
+            if min(e.pitch_midi for e in chord1) - bass2[0].pitch_midi < 7:
+                continue
+            notes = [e for group in pattern for e in group]
+            first, last = notes[0], notes[-1]
+            obj = _make_object("left_hand_stride_like_motion", "left", first.onset,
+                               max(e.end for e in notes), first.measure_index, last.measure_index,
+                               tuple(sorted({str(e.measure_number) for e in notes}, key=_measure_sort_key)),
+                               tuple(e.event_id for e in notes), (), (), 0.60,
+                               {"bass_chord_cycles": 2, "stream_staff": first.staff},
+                               ("score_pattern_not_physical_motion",), "alternating_bass_chord_cycles")
+            if obj:
+                out.append(obj)
+    from .semantic_policy import distinct_pedal_candidates
+    for members, support, details in distinct_pedal_candidates(events):
+        first = members[0]
+        ids = tuple(e.event_id for e in members)
+        context = tuple(e.event_id for e in support if e.event_id not in ids)
+        obj = _make_object("sustained_tone", first.hand, first.onset,
+                           max(e.end for e in members), first.measure_index, members[-1].measure_index,
+                           tuple(sorted({str(e.measure_number) for e in members}, key=_measure_sort_key)),
+                           ids+context, (), (), .60, {**details, 'role': 'unresolved', 'pedal_function': 'unverified'},
+                           ("harmonic_function_unverified",), "distinct_sustained_stream",
+                           constituent_event_ids=ids, context_event_ids=context)
+        if obj:
+            out.append(obj)
     # tremolo_accompaniment: rapid alternation between two pitches/chords
     for hand in ("right", "left"):
         reps = _rep_sequence(_events_by_hand(events, hand))
@@ -1881,7 +1860,8 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
     if marking_spans is None:
         marking_spans, _ = _build_spans(events, None)
     # Build streams keyed by (hand, staff, voice)
-    streams = build_streams(events)
+    from .streams import main_melody_streams
+    streams = main_melody_streams(events)
     rh_keys = [k for k in streams if k[0] == "right"]
     if not rh_keys:
         return []
@@ -1986,7 +1966,8 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
         for k_onset, k_eff, k_ctx in k_effective:
             k_sequence.append(((k_eff,), k_ctx))
         # Split at stream-relevant rests and marking spans (preserve boundaries)
-        for k_segment, k_start_reason, k_end_reason in split_candidate(k_sequence, k, events, marking_spans):
+        split_key = (k_hand, k_staff, None) if isinstance(k_voice, tuple) else k
+        for k_segment, k_start_reason, k_end_reason in split_candidate(k_sequence, split_key, events, marking_spans):
             if len(k_segment) < 4:
                 continue
             k_seg_tops: list[ScoreEvent] = [chosen[0] for chosen, _ in k_segment]
@@ -1997,7 +1978,7 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
             k_max = max((e.pitch_midi for e in k_seg_tops if e.pitch_midi is not None), default=0)
             k_onset_cnt = len({e.onset for e in k_seg_tops})
             segment_candidates.append(SegmentCandidate(
-                key=k, hand=k_hand, staff=k_staff, voice=k_voice,
+                key=k, hand=k_hand, staff=k_staff, voice=None if isinstance(k_voice, tuple) else k_voice,
                 segment=k_segment, start_reason=k_start_reason, end_reason=k_end_reason,
                 seg_tops=k_seg_tops, seg_contexts=k_seg_contexts,
                 start_onset=k_start_onset, end_onset=k_end_onset,
@@ -2019,7 +2000,9 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
             continue
         # Stable sorting resolves exact ties independently of input event order.
         active.sort(key=lambda sc: (str(sc.key), sc.start_onset, sc.end_onset))
-        winner = max(active, key=lambda sc: (sc.avg_pitch, sc.max_pitch, sc.onset_count))
+        winning_staff = max(active, key=lambda sc: (sc.avg_pitch, sc.max_pitch, sc.onset_count)).staff
+        contenders = [sc for sc in active if sc.staff == winning_staff]
+        winner = max(contenders, key=lambda sc: (sc.voice is None, sc.avg_pitch, sc.max_pitch, sc.onset_count))
         if winning_spans and winning_spans[-1][0] is winner and winning_spans[-1][2] == start:
             winning_spans[-1] = (winner, winning_spans[-1][1], end)
         else:
@@ -2043,7 +2026,7 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
         ))
     # From here, process each selected segment candidate to create main/embedded objects.
     # Preserve deterministic order by start
-    selected.sort(key=lambda sc: (sc.start_onset, sc.key))
+    selected.sort(key=lambda sc: (sc.start_onset, str(sc.key)))
     out: list[MusicalObject] = []
     for cand in selected:
         segment = cand.segment
@@ -2142,11 +2125,14 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
                 main_ids.append(doubling_partners[i].event_id)
         # Determine shape description for payload (stepwise vs intervallic vs repeated)
         intervals = [seg_tops[i + 1].pitch_midi - seg_tops[i].pitch_midi for i in range(len(seg_tops) - 1) if seg_tops[i].pitch_midi is not None and seg_tops[i + 1].pitch_midi is not None]
-        stepwise_ratio = sum(1 for iv in intervals if abs(iv) <= 2) / len(intervals) if intervals else 0
+        stepwise_ratio = sum(1 for iv in intervals if 0 < abs(iv) <= 2) / max(1, sum(iv != 0 for iv in intervals))
         # Choose object_id based on doubling and shape: if doubled, octave_doubled; else stepwise/intervallic/repeated
         if is_doubled:
             object_id = "octave_doubled_melody"
             shape = "octave_doubled"
+        elif not any(intervals):
+            object_id = "repeated_note_melody"
+            shape = "repeated"
         elif stepwise_ratio >= 0.7:
             object_id = "stepwise_melody"
             shape = "stepwise"
@@ -2154,8 +2140,7 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
             object_id = "intervallic_melody"
             shape = "intervallic"
         else:
-            # Default to stepwise if ambiguous but we still need a part
-            object_id = "stepwise_melody"
+            object_id = "melodic_line"
             shape = "mixed_stepwise_intervallic"
         # Check for repeated note inner voice (register-contained)
         inner_candidates: list[ScoreEvent | None] = []
@@ -2245,6 +2230,8 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
             "doubling_segments": tuple((str(seg_tops[r[0]].onset), str(seg_tops[r[-1]].onset)) for r in runs) if runs else (),
             "candidate_lane": 0,
             "stream_voice": voice,
+            "source_voices": tuple(sorted({e.voice for e in seg_tops if e.voice is not None})),
+            "continuity_basis": "cross_voice_upper_line" if voice is None and len({e.voice for e in seg_tops}) > 1 else "written_stream",
             "stream_staff": staff,
             "boundary_start_reason": start_reason,
             "boundary_end_reason": end_reason,
@@ -2311,7 +2298,7 @@ def _detect_main_melody_prior(events: list[ScoreEvent], tokens: list[DerivedToke
                     # Retain unresolved shape using existing conventions: do not force repeated.
                     # Keep melodic_role separate; use intervallic where leaps dominate, otherwise stepwise.
                     # This preserves exact membership and links without misclassifying leaps as repeated.
-                    inner_object_id = "intervallic_melody" if inner_stepwise_ratio < 0.5 else "stepwise_melody"
+                    inner_object_id = "melodic_line"
                 # Inner payload with role embedded
                 inner_mns = tuple(sorted({str(e.measure_number) for e in inner_valid if e.measure_number}, key=_measure_sort_key))
                 inner_ms = min((e.measure_index for e in inner_valid if e.measure_index is not None), default=ms)
@@ -2567,7 +2554,7 @@ def build_musical_objects(
     gestures: list[Gesture],
     score_ir: Any | None = None,
 ) -> list[MusicalObject]:
-    """Build all 56 musical objects deterministically.
+    """Build musical objects deterministically.
 
     Each detector is evidence-backed; objects with empty evidence are dropped.
     Deterministic sorting by (start_onset, object_id).
@@ -2653,6 +2640,12 @@ def build_musical_objects(
             if not is_inflated:
                 filtered_leap.append(o)
         all_objs = filtered_leap
+
+    from .semantic_policy import refine_semantic_parts, attach_cross_hand_doubling
+    all_objs = refine_semantic_parts(all_objs, events, marking_spans, _make_object, score=score_ir)
+    all_objs = attach_cross_hand_doubling(all_objs, events)
+    from .semantic_policy import assign_bass_roles
+    all_objs = assign_bass_roles(all_objs, events)
 
     # Filter empty evidence (already ensured) and sort deterministically
     filtered = [o for o in all_objs if o.evidence_event_ids]

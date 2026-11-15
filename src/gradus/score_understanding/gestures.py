@@ -81,33 +81,42 @@ def _bass_to_chord_gestures(events: list[ScoreEvent], tokens: list[DerivedToken]
     gestures: list[Gesture] = []
     # Only genuine leaps (not generic hand_movement/register_shift) qualify as launch for leap_to_chord
     left_leaps = [t for t in tokens if t.hand=="left" and t.kind == "leap" and abs(t.payload.get("interval_semitones", 0) or 0) >= 7]
-    # Target must be a real chord (>=3 notes or wide span)
-    left_chords = [t for t in tokens if t.hand=="left" and t.kind in ("chord_shape","harmonic_simultaneity") and (t.payload.get("note_count", 0) >= 3 or t.payload.get("span_semitones", 0) >= 7)]
+    # A notated dyad can be a chord target too. Prefer chord_shape tokens so
+    # the parallel harmonic_simultaneity token does not duplicate the gesture.
+    left_chords = [t for t in tokens if t.hand=="left" and t.kind == "chord_shape"
+                   and t.payload.get("note_count", 0) >= 2]
     # pair if chord onset within 1 quarter after leap end (stricter for minimal interval)
     for leap in left_leaps:
-        for chord in left_chords:
-            gap = chord.start_onset - leap.end_onset
-            if chord.start_onset >= leap.end_onset and gap <= Fraction(1):
-                # Shrink window for minimal leaps (7 semitones) to avoid normal chordal movement
-                if abs(leap.payload.get("interval_semitones", 0) or 0) == 7 and gap > Fraction(1, 2):
-                    continue
-                m_start, m_end, mns = _merge_measure_numbers([leap,chord])
-                gestures.append(
-                    Gesture(
-                        gesture_id="tmp",
-                        kind="bass_to_chord",
-                        hand="left",
-                        start_onset=leap.start_onset,
-                        end_onset=chord.end_onset,
-                        measure_start=m_start,
-                        measure_end=m_end,
-                        measure_numbers=mns,
-                        token_ids=(leap.token_id, chord.token_id),
-                        evidence_event_ids=tuple(dict.fromkeys(list(leap.evidence_event_ids)+list(chord.evidence_event_ids))),
-                        confidence=round((leap.confidence + chord.confidence)/2,3),
-                        payload={"movement": leap.payload.get("movement_semitones") or leap.payload.get("interval_semitones"), "chord_shape": chord.payload.get("shape")},
-                    )
+        eligible = [chord for chord in left_chords
+                    if 0 <= chord.start_onset - leap.end_onset <= Fraction(1)
+                    and not any(e.hand == "left" and not e.is_rest
+                                and leap.end_onset <= e.onset < chord.start_onset
+                                for e in events)]
+        if not eligible:
+            continue
+        # Attach the leap to the nearest following chord onset. Otherwise a
+        # leap into one dyad can be spuriously paired with the next dyad too.
+        nearest_gap = min(chord.start_onset - leap.end_onset for chord in eligible)
+        nearest = [chord for chord in eligible
+                   if chord.start_onset - leap.end_onset == nearest_gap]
+        for chord in nearest:
+            m_start, m_end, mns = _merge_measure_numbers([leap,chord])
+            gestures.append(
+                Gesture(
+                    gesture_id="tmp",
+                    kind="bass_to_chord",
+                    hand="left",
+                    start_onset=leap.start_onset,
+                    end_onset=chord.end_onset,
+                    measure_start=m_start,
+                    measure_end=m_end,
+                    measure_numbers=mns,
+                    token_ids=(leap.token_id, chord.token_id),
+                    evidence_event_ids=tuple(dict.fromkeys(list(leap.evidence_event_ids)+list(chord.evidence_event_ids))),
+                    confidence=round((leap.confidence + chord.confidence)/2,3),
+                    payload={"movement": leap.payload.get("movement_semitones") or leap.payload.get("interval_semitones"), "chord_shape": chord.payload.get("shape")},
                 )
+            )
     return gestures
 
 
@@ -170,134 +179,48 @@ def _block_chord_landings(events: list[ScoreEvent], tokens: list[DerivedToken]) 
     return gestures
 
 
-def _arpeggio_gestures(events: list[ScoreEvent], tokens: list[DerivedToken]) -> list[Gesture]:
-    """Arpeggio/broken chord: series of small melodic intervals with same harmony."""
-    gestures: list[Gesture] = []
-    # Look for runs of stepwise intervals in same hand with intervals 3-4 semitones (thirds)
-    for hand in ("right","left"):
-        mels = sorted([t for t in tokens if t.hand==hand and t.kind=="melodic_interval"], key=lambda t: t.start_onset)
-        # collect consecutive intervals that are 3 or 4 semitones
-        run: list[DerivedToken] = []
-        for tok in mels:
-            interval = abs(tok.payload.get("interval_semitones",0))
-            if interval in (3,4):
-                run.append(tok)
-            else:
-                if len(run) >= 3:
-                    m_start, m_end, mns = _merge_measure_numbers(run)
-                    gestures.append(
-                        Gesture(
-                            gesture_id="tmp",
-                            kind="arpeggio",
-                            hand=hand,
-                            start_onset=run[0].start_onset,
-                            end_onset=run[-1].end_onset,
-                            measure_start=m_start,
-                            measure_end=m_end,
-                            measure_numbers=mns,
-                            token_ids=tuple(t.token_id for t in run),
-                            evidence_event_ids=tuple(eid for t in run for eid in t.evidence_event_ids),
-                            confidence=0.8,
-                            payload={"interval_pattern": tuple(t.payload.get("interval_semitones") for t in run), "type": "broken_chord"},
-                        )
-                    )
-                run = []
-        if len(run) >= 3:
-            m_start, m_end, mns = _merge_measure_numbers(run)
-            gestures.append(
-                Gesture(
-                    gesture_id="tmp",
-                    kind="arpeggio",
-                    hand=hand,
-                    start_onset=run[0].start_onset,
-                    end_onset=run[-1].end_onset,
-                    measure_start=m_start,
-                    measure_end=m_end,
-                    measure_numbers=mns,
-                    token_ids=tuple(t.token_id for t in run),
-                    evidence_event_ids=tuple(eid for t in run for eid in t.evidence_event_ids),
-                    confidence=0.8,
-                    payload={"interval_pattern": tuple(t.payload.get("interval_semitones") for t in run), "type": "broken_chord"},
-                )
-            )
+def _arpeggio_gestures(events, tokens):
+    """Local arpeggio evidence on a single candidate lane; not a whole phrase."""
+    from .semantic_policy import interval_runs
+    gestures = []
+    for (hand, staff, voice, lane), run in interval_runs(tokens, lambda iv: iv in (3, 4)):
+        if len(run) < 3:
+            continue
+        m_start, m_end, mns = _merge_measure_numbers(run)
+        gestures.append(Gesture(gesture_id="tmp", kind="arpeggio", hand=hand,
+            start_onset=run[0].start_onset, end_onset=run[-1].end_onset,
+            measure_start=m_start, measure_end=m_end, measure_numbers=mns,
+            token_ids=tuple(t.token_id for t in run),
+            evidence_event_ids=tuple(dict.fromkeys(eid for t in run for eid in t.evidence_event_ids)),
+            confidence=.8, payload={"interval_pattern": tuple(t.payload['interval_semitones'] for t in run),
+                                    "type": "broken_chord", "stream_staff": staff, "stream_voice": voice,
+                                    "candidate_lane": lane, "structural_scope": "local_cell"}))
     return gestures
 
 
-def _scalar_runs(events: list[ScoreEvent], tokens: list[DerivedToken]) -> list[Gesture]:
-    """Scalar run: consecutive melodic intervals of 1-2 semitones directed."""
-    gestures: list[Gesture] = []
-    for hand in ("right","left"):
-        mels = sorted([t for t in tokens if t.hand==hand and t.kind=="melodic_interval"], key=lambda t: t.start_onset)
-        run: list[DerivedToken] = []
-        direction = None
-        for tok in mels:
-            iv = tok.payload.get("interval_semitones",0)
-            cur_dir = "up" if iv>0 else "down" if iv<0 else "flat"
-            if abs(iv) <=2 and iv!=0:
-                if direction is None:
-                    direction = cur_dir
-                if cur_dir == direction:
-                    run.append(tok)
-                else:
-                    if len(run) >=3:
-                        m_start, m_end, mns = _merge_measure_numbers(run)
-                        gestures.append(
-                            Gesture(
-                                gesture_id="tmp",
-                                kind="scalar_run",
-                                hand=hand,
-                                start_onset=run[0].start_onset,
-                                end_onset=run[-1].end_onset,
-                                measure_start=m_start,
-                                measure_end=m_end,
-                                measure_numbers=mns,
-                                token_ids=tuple(t.token_id for t in run),
-                                evidence_event_ids=tuple(eid for t in run for eid in t.evidence_event_ids),
-                                confidence=0.82,
-                                payload={"direction": direction, "steps": len(run)+1},
-                            )
-                        )
-                    run = [tok]
-                    direction = cur_dir
-            else:
-                if len(run) >=3:
-                    m_start, m_end, mns = _merge_measure_numbers(run)
-                    gestures.append(
-                        Gesture(
-                            gesture_id="tmp",
-                            kind="scalar_run",
-                            hand=hand,
-                            start_onset=run[0].start_onset,
-                            end_onset=run[-1].end_onset,
-                            measure_start=m_start,
-                            measure_end=m_end,
-                            measure_numbers=mns,
-                            token_ids=tuple(t.token_id for t in run),
-                            evidence_event_ids=tuple(eid for t in run for eid in t.evidence_event_ids),
-                            confidence=0.82,
-                            payload={"direction": direction, "steps": len(run)+1},
-                        )
-                    )
-                run=[]
-                direction=None
-        if len(run) >=3:
-            m_start, m_end, mns = _merge_measure_numbers(run)
-            gestures.append(
-                Gesture(
-                    gesture_id="tmp",
-                    kind="scalar_run",
-                    hand=hand,
-                    start_onset=run[0].start_onset,
-                    end_onset=run[-1].end_onset,
-                    measure_start=m_start,
-                    measure_end=m_end,
-                    measure_numbers=mns,
-                    token_ids=tuple(t.token_id for t in run),
-                    evidence_event_ids=tuple(eid for t in run for eid in t.evidence_event_ids),
-                    confidence=0.82,
-                    payload={"direction": direction, "steps": len(run)+1},
-                )
-            )
+def _scalar_runs(events, tokens):
+    from .semantic_policy import interval_runs
+    gestures = []
+    for (hand, staff, voice, lane), run in interval_runs(tokens, lambda iv: 1 <= iv <= 2):
+        directional = []
+        groups = []
+        for token in run:
+            if directional and token.payload['interval_semitones']*directional[-1].payload['interval_semitones'] < 0:
+                groups.append(directional)
+                directional = []
+            directional.append(token)
+        groups.append(directional)
+        for group in groups:
+            if len(group) < 3:
+                continue
+            ms, me, mns = _merge_measure_numbers(group)
+            gestures.append(Gesture(gesture_id='tmp', kind='scalar_run', hand=hand,
+                start_onset=group[0].start_onset, end_onset=group[-1].end_onset,
+                measure_start=ms, measure_end=me, measure_numbers=mns,
+                token_ids=tuple(t.token_id for t in group),
+                evidence_event_ids=tuple(dict.fromkeys(eid for t in group for eid in t.evidence_event_ids)),
+                confidence=.82, payload={'direction': 'up' if group[0].payload['interval_semitones'] > 0 else 'down',
+                    'steps': len(group)+1, 'stream_staff': staff, 'stream_voice': voice, 'candidate_lane': lane}))
     return gestures
 
 

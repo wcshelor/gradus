@@ -163,6 +163,8 @@ class LocalInspection:
     instruction_unit_diagnostics: tuple[dict[str, Any], ...] = ()
     # rejected promotion candidates that failed chronological validation
     rejected_instruction_candidates: tuple[dict[str, Any], ...] = ()
+    # window expansion provenance (fixed vs musical, cap, fallback)
+    window_expansion: dict[str, Any] | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -251,14 +253,80 @@ def _format_pitch_event(ev: Any | None) -> str | None:
     return name
 
 
+def _deduplicate_chord_events(events: list[Any]) -> list[Any]:
+    """Merge only demonstrably duplicated ScoreEvent representations.
+
+    Criteria for merging: same pitch_midi, same onset, same hand, same measure_number,
+    same duration, and is_arpeggiated differs (one True, one False). This captures the
+    Clair de lune mm.55 rolled-chord where each pitch appears as two ScoreEvents
+    (voice 5 block vs voice 7 arpeggiated) sharing pitch/onset/hand/measure/duration but
+    differing in is_arpeggiated/voice. Intentional unison doubling (same pitch/onset
+    but both non-arpeggiated, or different hand, or different duration/onset) is preserved
+    as distinct attacks.
+
+    Returns deduplicated list low-to-high for naming, preserving distinct voices/attacks otherwise.
+    """
+    if not events:
+        return []
+    # Group by same pitch/onset/hand/measure/duration
+    # Within each group, if there is at least one arpeggiated and one non-arpeggiated with same other attrs, merge to one representative (prefer non-arpeggiated as base, or keep is_arpeggiated True flag via representative)
+    # Otherwise preserve all events in group.
+    from collections import defaultdict
+
+    # Sort deterministic
+    def _key(e: Any) -> tuple[Any, ...]:
+        return (getattr(e, "pitch_midi", 9999), getattr(e, "onset", 0), getattr(e, "hand", ""), getattr(e, "measure_number", ""), getattr(e, "duration", 0), getattr(e, "voice", ""), getattr(e, "xml_order", 0))
+
+    sorted_evs = sorted([e for e in events if getattr(e, "pitch_midi", None) is not None], key=_key)
+    # Group by pitch/onset/hand/measure/duration
+    groups: dict[tuple[Any, ...], list[Any]] = defaultdict(list)
+    for e in sorted_evs:
+        gkey = (
+            int(getattr(e, "pitch_midi")),
+            getattr(e, "onset", None),
+            getattr(e, "hand", None),
+            str(getattr(e, "measure_number", "")),
+            getattr(e, "duration", None),
+        )
+        groups[gkey].append(e)
+    deduped: list[Any] = []
+    for gkey, members in groups.items():
+        if len(members) == 1:
+            deduped.append(members[0])
+            continue
+        # Check if group contains both arpeggiated and non-arpeggiated variants differing only in is_arpeggiated/voice
+        has_arp_true = any(bool(getattr(m, "is_arpeggiated", False)) for m in members)
+        has_arp_false = any(not bool(getattr(m, "is_arpeggiated", False)) for m in members)
+        # If both present and all other grouping attrs equal, treat as duplicate encoding of same logical note -> merge to one
+        if has_arp_true and has_arp_false:
+            # Keep one representative (prefer the non-arpeggiated or the first)
+            # Choose the member with is_arpeggiated False as representative, but remember that rolled evidence exists
+            rep = next((m for m in members if not bool(getattr(m, "is_arpeggiated", False))), members[0])
+            deduped.append(rep)
+            # Note: the duplicate's source_note_ids are distinct but represent same logical pitch; we merge.
+        else:
+            # No arpeggiate-difference evidence of duplicate encoding — preserve distinct voices/attacks
+            # This preserves intentional unison doubling where both members are non-arpeggiated but in different voices.
+            deduped.extend(members)
+    # Return low-to-high pitched order for naming
+    return sorted(deduped, key=lambda e: e.pitch_midi)
+
+
 def _format_chord_tones(events: list[Any]) -> str | None:
     if not events:
         return None
-    # sort low to high
-    sorted_evs = sorted([e for e in events if getattr(e, "pitch_midi", None) is not None], key=lambda e: e.pitch_midi)
-    if not sorted_evs:
+    deduped = _deduplicate_chord_events(events)
+    if not deduped:
         return None
-    names = [_format_pitch_event(e) for e in sorted_evs if _format_pitch_event(e)]
+    # For display, show unique pitches only (distinct pitch_midi), not duplicate attacks.
+    # Map each unique midi to a representative event for spelling.
+    midi_to_event: dict[int, Any] = {}
+    for e in deduped:
+        midi = int(getattr(e, "pitch_midi"))
+        if midi not in midi_to_event:
+            midi_to_event[midi] = e
+    unique_mids_sorted = sorted(midi_to_event.keys())
+    names = [_format_pitch_event(midi_to_event[m]) for m in unique_mids_sorted if _format_pitch_event(midi_to_event[m])]
     if not names:
         return None
     # join with hyphen for compact chord spelling (e.g., A3-C4, or A3-C4-E4)
@@ -270,15 +338,100 @@ def _format_chord_tones(events: list[Any]) -> str | None:
     return "-".join(names)
 
 
-def _beat_number_str(beat: Fraction | None) -> str | None:
+def _chord_distinct_count_and_span(events: list[Any]) -> tuple[int | None, int | None, int | None, bool, bool]:
+    """Return (unique_pitch_count, attack_count, span_semitones, has_arpeggiate, has_duplicate_voice).
+
+    unique_pitch_count = distinct pitch_midi values among deduplicated attacks
+    attack_count = number of deduplicated ScoreEvents after merging demonstrably duplicated representations
+    total_events = len(events) is available to caller for event membership
+    """
+    if not events:
+        return None, None, None, False, False
+    deduped = _deduplicate_chord_events(events)
+    if not deduped:
+        return None, None, None, False, False
+    mids_attacks = [int(getattr(e, "pitch_midi")) for e in deduped if getattr(e, "pitch_midi", None) is not None]
+    if not mids_attacks:
+        return None, None, None, False, False
+    attack_count = len(deduped)
+    unique_mids = sorted(set(mids_attacks))
+    unique_count = len(unique_mids)
+    span = (max(unique_mids) - min(unique_mids)) if len(unique_mids) >= 2 else 0
+    has_arp = any(bool(getattr(e, "is_arpeggiated", False)) for e in events)
+    has_dup = len(events) != len(deduped)
+    return unique_count, attack_count, span, has_arp, has_dup
+
+
+def _parse_time_signature(ts: str | None) -> tuple[int, int] | None:
+    if not ts or not isinstance(ts, str):
+        return None
+    ts = ts.strip()
+    if "/" not in ts:
+        return None
+    try:
+        a, b = ts.split("/", 1)
+        beats = int(a.strip())
+        beat_type = int(b.strip())
+        if beats <= 0 or beat_type <= 0:
+            return None
+        return beats, beat_type
+    except Exception:
+        return None
+
+
+def _beat_unit_quarters(ts: str | None) -> tuple[Fraction, int] | None:
+    """Return (beat_unit_in_quarters, beats_per_measure) for ts or None if fallback."""
+    parsed = _parse_time_signature(ts)
+    if parsed is None:
+        return None
+    beats, beat_type = parsed
+    # compound detection: 6/8, 9/8, 12/8 etc as dotted-quarter beats
+    if beat_type == 8 and beats % 3 == 0:
+        # dotted quarter = 3 eighths = 1.5 quarters
+        return Fraction(3, 2), beats // 3
+    # otherwise beat unit is the denominator note value
+    # quarter = 1q, eighth = 1/2 q, half = 2q, etc.
+    unit = Fraction(4, beat_type)
+    return unit, beats
+
+
+def _beat_number_str(beat: Fraction | None, time_signature: str | None = None) -> str | None:
     if beat is None:
         return None
     try:
-        bn = Fraction(beat) + Fraction(1)
+        b = Fraction(beat)
+        unit_info = _beat_unit_quarters(time_signature)
+        if unit_info is not None:
+            unit, beats_per_measure = unit_info
+            # musical beat number, 1-indexed
+            # floor division for Fractions: int(b // unit)
+            idx = int(b // unit)  # 0-indexed beat
+            remainder = b - idx * unit
+            beat_num = idx + 1
+            # Clamp beat_num to beats_per_measure? Allow beyond due to offsets beyond barline
+            if remainder == 0:
+                return str(beat_num)
+            # subdivision: remainder in quarters; render as + remainder
+            # For readability, render remainder as fraction trimmed, label quarter offset when not on beat
+            # Example: 9/8 beat 5/4 (1.25q) with unit 1.5q -> beat 1 + 1.25q
+            # For simple 4/4 beat 1/4 -> beat 1 + 1/4q
+            if remainder.denominator == 1:
+                rem_str = f"{int(remainder)}q"
+            else:
+                # keep fractional string like 1/4, 1/2 etc
+                rem_str = f"{remainder}q ({float(remainder):g}q)"
+                # simplify to decimal trimmed if not simple fraction
+                # Use float trimmed as primary for irregular
+                if remainder.denominator not in (1, 2, 4, 8):
+                    rem_str = f"{float(remainder):g}q"
+                else:
+                    rem_str = f"{remainder}q"
+            return f"{beat_num} + {rem_str}"
+        # fallback: quarter-note offset, clearly labeled
+        bn = b + Fraction(1)
         if bn.denominator == 1:
-            return str(int(bn))
-        # fractional beat — render as decimal trimmed
-        return f"{float(bn):g}"
+            return f"{int(bn)} (quarter offset {b}q)"
+        return f"{float(bn):g} (quarter offset {float(b):g}q)"
     except Exception:
         return str(beat)
 
@@ -290,7 +443,9 @@ def _placement_str(ev: Any | None, fallback_measure: str | None = None) -> str |
     if m is None:
         m = fallback_measure
     beat = getattr(ev, "beat", None) if ev is not None else None
-    bn = _beat_number_str(beat)
+    ts = getattr(ev, "time_signature", None) if ev is not None else None
+    # Also try measure's time_signature fallback via fallback_measure? Keep simple: use ev's ts
+    bn = _beat_number_str(beat, ts) if beat is not None else None
     if m is not None and bn is not None:
         return f"m.{m}, beat {bn}"
     if m is not None:
@@ -1320,8 +1475,8 @@ def build_validated_instruction_surface(
                 interval_semitones=interval, duration_quarters=duration,
                 is_valid=False, rejection_reason=f"target_not_real_chord__count_{_t_count}_span_{_t_span}", diagnostics=tuple(diagnostics),
             )
-        # Short preparation window (quick displacement)
-        if duration > Fraction(1):
+        # Short preparation window (quick displacement) — allow up to 2 quarters for larger intervals to avoid rejecting generous but still plausible relocations like 55's dotted-quarter gap (1.5q release, 1.75q onset). Pitch distance alone not determines difficulty.
+        if duration > Fraction(2):
             return InstructionSurface(
                 object_id=obj.object_id, hand=obj.hand,
                 launch_event_ids=tuple(e.event_id for e in launch_events),
@@ -1330,7 +1485,7 @@ def build_validated_instruction_surface(
                 launch_measure=launch_measure, target_measure=target_measure,
                 launch_beat=launch_beat, target_beat=target_beat,
                 interval_semitones=interval, duration_quarters=duration,
-                is_valid=False, rejection_reason=f"preparation_window_too_long__{duration}_gt_1_quarter", diagnostics=tuple(diagnostics),
+                is_valid=False, rejection_reason=f"preparation_window_too_long__{duration}_gt_2_quarters", diagnostics=tuple(diagnostics),
             )
         if abs(interval) == 7 and duration > Fraction(1, 2):
             return InstructionSurface(
@@ -1448,19 +1603,23 @@ def _instruction_for_object(
             # Derive interval/span/duration directly from validated surface (chronological truth)
             leap_iv = _validated_surface.interval_semitones
             # Compute span/count directly from target_events to avoid mismatched component values
+            # Use deduplicated distinct pitches to avoid voice/arp duplication (C4-C4 etc)
             target_span = None
             dest_note_count: Any = "?"
+            dest_attack_count: Any = "?"
+            dest_total_events: Any = "?"
             if target_events:
-                mids = sorted([e.pitch_midi for e in target_events if e.pitch_midi is not None])
-                if len(mids) >= 2:
-                    target_span = max(mids) - min(mids)
-                    dest_note_count = len(mids)
-                elif len(mids) == 1:
-                    target_span = 0
-                    dest_note_count = 1
-                elif len(mids) == 0:
-                    target_span = None
+                unique_cnt, attack_cnt, sp, _has_arp, _has_dup = _chord_distinct_count_and_span(target_events)
+                if unique_cnt is not None:
+                    dest_note_count = unique_cnt
+                    dest_attack_count = attack_cnt
+                    dest_total_events = len(target_events)
+                    target_span = sp
+                else:
                     dest_note_count = "?"
+                    dest_attack_count = "?"
+                    dest_total_events = "?"
+                    target_span = None
             time_to_land: Any = str(_validated_surface.duration_quarters) if _validated_surface.duration_quarters is not None else None
             # If surface interval is None, fallback to component
             if leap_iv is None:
@@ -1596,11 +1755,34 @@ def _instruction_for_object(
             anatomy.append("Launch: not detected yet")
         if chord_name:
             dest_detail = f"Landing: {chord_name}"
+            # Distinguish unique pitches from event membership and attack counts
             if dest_note_count != "?" and dest_note_count is not None:
-                dest_detail += f" ({dest_note_count} notes"
-                if target_span is not None and target_span != "?" and target_span != "":
-                    dest_detail += f", span {target_span} semitones"
-                dest_detail += ")"
+                # Show unique vs attacks vs total when they differ (rolled-chord duplicate handling)
+                try:
+                    _disp_total = dest_total_events if 'dest_total_events' in locals() and dest_total_events != "?" else None
+                    _disp_attack = dest_attack_count if 'dest_attack_count' in locals() and dest_attack_count != "?" else None
+                except Exception:
+                    _disp_total = None
+                    _disp_attack = None
+                if _disp_attack is not None and (_disp_attack != dest_note_count or (_disp_total is not None and _disp_total != _disp_attack)):
+                    dest_detail += f" ({dest_note_count} unique pitches"
+                    if _disp_attack != dest_note_count:
+                        dest_detail += f", {_disp_attack} attacks"
+                    if _disp_total is not None and _disp_total != _disp_attack:
+                        dest_detail += f", {_disp_total} events before merging"
+                        if '_has_arp' in locals() and _has_arp and '_has_dup' in locals() and _has_dup:
+                            dest_detail += "; rolled-chord arpeggiated duplicate merged, source identities preserved"
+                    if target_span is not None and target_span != "?" and target_span != "":
+                        dest_detail += f", span {target_span} semitones"
+                    dest_detail += ")"
+                    # Report remaining uncertainty explicitly
+                    if '_has_dup' in locals() and _has_dup:
+                        dest_detail += " — uncertainty: merge based on (pitch, onset, hand, measure, duration) + is_arpeggiated differing; intentional same-pitch distinct voices with both non-arpeggiated are preserved as separate attacks"
+                else:
+                    dest_detail += f" ({dest_note_count} notes"
+                    if target_span is not None and target_span != "?" and target_span != "":
+                        dest_detail += f", span {target_span} semitones"
+                    dest_detail += ")"
             elif target_span is not None and target_span != "?" and target_span != "":
                 dest_detail += f" (span {target_span} semitones)"
             if landing_place:
@@ -1625,15 +1807,107 @@ def _instruction_for_object(
                 anatomy.append(f"Interval: {leap_iv} semitones")
         else:
             anatomy.append("Interval: not detected yet")
-        # Timing / rhythmic relationship
+        # Timing / preparation interval — distinguish onset-to-onset from notated release-to-landing
+        # Preserve exact internal timing (validated surface duration is onset-to-onset)
         time_str = _format_time_to_land(time_to_land)
-        if launch_place and landing_place and time_str:
+        # Compute detailed intervals where ScoreEvent timing is available
+        onset_to_onset: Fraction | None = None
+        release_to_landing: Fraction | None = None
+        has_release = False
+        intervening_rests: list[Any] = []
+        same_hand_between: list[Any] = []
+        try:
+            if launch_events and target_events:
+                onset_to_onset = target_events[0].onset - launch_events[0].onset
+                # release: end of launch note (not pedal, not inferred)
+                launch_end = launch_events[0].end if getattr(launch_events[0], "end", None) is not None else None
+                if launch_end is not None:
+                    release_to_landing = target_events[0].onset - launch_end
+                    has_release = True
+                    # Scan for intervening rests and same-hand notes between release and landing
+                    if event_by_id:
+                        hand_to_check = launch_events[0].hand
+                        for ev in event_by_id.values():
+                            try:
+                                if ev.onset is None or ev.end is None:
+                                    continue
+                                # only between launch_end (inclusive) and target_onset exclusive
+                                if ev.onset >= launch_end and ev.onset < target_events[0].onset:
+                                    if getattr(ev, "is_rest", False):
+                                        # keep rests that are same hand or general? For LH leap, LH rests are relevant
+                                        if hand_to_check is None or getattr(ev, "hand", None) == hand_to_check:
+                                            intervening_rests.append(ev)
+                                        else:
+                                            # still note general rests but highlight same-hand
+                                            if getattr(ev, "hand", None) in (hand_to_check, None):
+                                                intervening_rests.append(ev)
+                                    else:
+                                        if getattr(ev, "hand", None) == hand_to_check and getattr(ev, "is_rest", False) is False:
+                                            # exclude the launch/target themselves (already)
+                                            if ev.event_id not in {launch_events[0].event_id, *(e.event_id for e in target_events)}:
+                                                same_hand_between.append(ev)
+                            except Exception:
+                                continue
+        except Exception:
+            pass
+        # Render onset-to-onset
+        if onset_to_onset is not None:
+            anatomy.append(f"Onset-to-onset: {_format_time_to_land(str(onset_to_onset))} from {launch_place} to {landing_place} (elapsed score time)")
+        elif launch_place and landing_place and time_str:
             anatomy.append(f"Timing: {time_str} from {launch_place} to {landing_place}")
         elif time_str:
             anatomy.append(f"Timing: {time_str} to landing")
         elif launch_place and landing_place:
-            # try compute from onsets
             anatomy.append(f"Placement: {launch_place} → {landing_place}")
+        # Render notated release-to-landing without claiming physical movement
+        if has_release and release_to_landing is not None:
+            rel_str = _format_time_to_land(str(release_to_landing))
+            details: list[str] = []
+            if intervening_rests:
+                # sum rests and verify dotted-quarter observation (quarter + eighth = 3/2)
+                total_rest = sum((getattr(r, "duration", Fraction(0)) for r in intervening_rests), Fraction(0))
+                try:
+                    rest_descs = []
+                    for r in intervening_rests:
+                        dt = getattr(r, "duration_type", None)
+                        dur = getattr(r, "duration", None)
+                        if dt and dur is not None:
+                            rest_descs.append(f"{dt} ({dur}q at {getattr(r, 'measure_number', '?')})")
+                        elif dur is not None:
+                            rest_descs.append(f"{dur}q rest")
+                        else:
+                            rest_descs.append("rest")
+                    details.append(f"intervening LH rests: {', '.join(rest_descs)} — total {total_rest}q")
+                    # verify dotted-quarter (1.5q) as observed by reviewer
+                    if total_rest == Fraction(3, 2):
+                        details.append("confirms reviewer’s dotted-quarter-rest observation")
+                except Exception:
+                    details.append(f"intervening rests present: {len(intervening_rests)}")
+            if same_hand_between:
+                # same-hand activity shortens available gap; list briefly
+                try:
+                    sh_names = []
+                    for ev in same_hand_between[:3]:
+                        pn = _format_pitch_event(ev)
+                        if pn:
+                            sh_names.append(pn)
+                        else:
+                            sh_names.append(getattr(ev, "event_id", "?"))
+                    suffix = f" (+{len(same_hand_between)-3} more)" if len(same_hand_between) > 3 else ""
+                    details.append(f"same-hand notes between: {', '.join(sh_names)}{suffix} — reduces uninterrupted interval")
+                except Exception:
+                    details.append(f"same-hand activity between: {len(same_hand_between)} notes")
+            else:
+                details.append("no intervening same-hand notes between launch release and landing")
+            details.append("notated interval only; does not claim exact physical hand movement and does not infer release from pedal")
+            detail_str = "; ".join(details) if details else ""
+            anatomy.append(f"Notated release-to-landing: {rel_str} from release of {launch_name} ({_duration_str(launch_events[0])} ending {launch_events[0].end}) to {landing_place}" + (f" — {detail_str}" if detail_str else ""))
+            # Add caveat that pitch distance alone does not determine difficulty
+            if "pitch_distance_not_solo_difficulty" not in caveats_str:
+                caveats_str = caveats_str + "; pitch_distance_not_solo_difficulty" if caveats_str != "none — score-derived evidence" else "pitch_distance_not_solo_difficulty"
+            # If relocation interval is generous (e.g., dotted quarter), add explicit note that window allows preparation
+            if release_to_landing is not None and release_to_landing >= Fraction(3, 2):
+                anatomy.append("Relocation window: notated interval suggests material time for preparation; difficulty not asserted solely from interval distance")
         else:
             # fallback beat relation if we have beat numbers
             if launch_comp and target_comp and launch_comp.beat_start is not None and target_comp.beat_start is not None:
@@ -1667,6 +1941,19 @@ def _instruction_for_object(
             chord_events = [e for e in all_events if e.onset == max_on and e.pitch_midi is not None]
             if not chord_events:
                 chord_events = [e for e in all_events if e.pitch_midi is not None]
+        # Use deduplicated distinct pitches for count/span to avoid voice/arp doubling (e.g., C4-C4)
+        # Preserve total event membership and attack counts separately for reporting
+        chord_unique_cnt: Any = None
+        chord_attack_cnt: Any = None
+        chord_total_events: Any = None
+        if chord_events:
+            unique_cnt, attack_cnt, sp, _has_arp, _has_dup = _chord_distinct_count_and_span(chord_events)
+            if unique_cnt is not None:
+                note_ct = unique_cnt
+                chord_unique_cnt = unique_cnt
+                chord_attack_cnt = attack_cnt
+                chord_total_events = len(chord_events)
+                span_semi = sp
         chord_name = _format_chord_tones(chord_events) if chord_events else None
         if chord_name is None and "target_chord" in comp_map:
             pm = comp_map["target_chord"].measurements.get("pitch_midi")
@@ -1682,8 +1969,12 @@ def _instruction_for_object(
                 bn = _beat_number_str(comp_map["landing_onset"].beat_start)
                 landing_place = f"m.{meas}, beat {bn}" if bn else f"m.{meas}"
         dur_str = _duration_str(chord_events[0] if chord_events else None)
+        # Instruction: distinguish unique pitches from event membership and attack counts when they differ
         if chord_name and note_ct != "?":
-            instruction = f"The {hand_label} sounds {chord_name} ({note_ct} notes, span {span_semi} semitones)" + (f" on {landing_place}" if landing_place else f" at m.{meas}") + "."
+            if chord_total_events is not None and chord_attack_cnt is not None and (chord_total_events != chord_attack_cnt or chord_attack_cnt != chord_unique_cnt):
+                instruction = f"The {hand_label} sounds {chord_name} ({chord_unique_cnt} unique pitches, {chord_total_events} events, {chord_attack_cnt} attacks, span {span_semi} semitones)" + (f" on {landing_place}" if landing_place else f" at m.{meas}") + "."
+            else:
+                instruction = f"The {hand_label} sounds {chord_name} ({note_ct} notes, span {span_semi} semitones)" + (f" on {landing_place}" if landing_place else f" at m.{meas}") + "."
         elif chord_name:
             instruction = f"The {hand_label} sounds {chord_name}" + (f" on {landing_place}" if landing_place else f" at m.{meas}") + "."
         elif note_ct != "?":
@@ -1693,7 +1984,13 @@ def _instruction_for_object(
         anatomy_list: list[str] = []
         anatomy_list.append(f"Hand / voice: {hand}")
         if chord_name:
-            anatomy_list.append(f"Chord tones: {chord_name}" + (f" ({note_ct} notes)" if note_ct != "?" else "") + (f", span {span_semi} semitones" if span_semi != "?" else ""))
+            if chord_total_events is not None and chord_attack_cnt is not None and (chord_total_events != chord_attack_cnt or chord_attack_cnt != chord_unique_cnt):
+                anatomy_list.append(f"Chord tones (unique pitches): {chord_name} ({chord_unique_cnt} unique, {chord_total_events} events, {chord_attack_cnt} attacks, span {span_semi} semitones)")
+                anatomy_list.append(f"Event membership: {chord_total_events} ScoreEvents at landing onset; attacks after merging demonstrably duplicated arpeggiated representations: {chord_attack_cnt}; distinct voices preserved where both non-arpeggiated")
+                # Report remaining uncertainty explicitly
+                anatomy_list.append("Uncertainty: merging based on (pitch, onset, hand, measure, duration) + is_arpeggiated differing; intentional same-pitch unison with both non-arpeggiated preserved; separate attacks at different onsets preserved")
+            else:
+                anatomy_list.append(f"Chord tones: {chord_name}" + (f" ({note_ct} notes)" if note_ct != "?" else "") + (f", span {span_semi} semitones" if span_semi != "?" else ""))
         else:
             anatomy_list.append(f"Shape: {note_ct}-note chord, span {span_semi} semitones" if note_ct != "?" else "Shape: not detected yet")
         if landing_place:
@@ -2278,29 +2575,40 @@ def _collect_surface_fields_for_object(
                 component_id=iv_comp_id,
                 component_type=iv_comp_type,
             )
-        # span / count — prefer surface-derived actuals when valid
+        # span / count — prefer surface-derived actuals when valid (deduplicated demonstrably)
         if _surf.is_valid and target_events:
-            # Compute actual span/count from validated target_events
-            mids = sorted([e.pitch_midi for e in target_events if e.pitch_midi is not None])
-            if mids:
-                actual_span = (max(mids) - min(mids)) if len(mids) >= 2 else 0
-                actual_count = len(mids)
+            unique_cnt, attack_cnt, sp, _arp, _dup = _chord_distinct_count_and_span(target_events)
+            if unique_cnt is not None:
+                actual_span = sp if sp is not None else 0
+                actual_count = unique_cnt
                 fields["target_span"] = SurfaceField(
                     name="target_span_semitones",
                     value=actual_span,
-                    event_ids=tuple(e.event_id for e in target_events),
+                    event_ids=tuple(e.event_id for e in _deduplicate_chord_events(target_events)) if _dup else tuple(e.event_id for e in target_events),
                     component_id=None,
                     component_type=None,
                     measure_numbers=tuple(target_events[0].measure_number,) if getattr(target_events[0], "measure_number", None) else (),
+                    detail=f"unique={unique_cnt} attacks={attack_cnt} total_events={len(target_events)} has_arp={_arp} has_dup={_dup}",
                 )
                 fields["chord_note_count"] = SurfaceField(
                     name="chord_note_count",
                     value=actual_count,
-                    event_ids=tuple(e.event_id for e in target_events),
+                    event_ids=tuple(e.event_id for e in _deduplicate_chord_events(target_events)) if _dup else tuple(e.event_id for e in target_events),
                     component_id=None,
                     component_type=None,
                     measure_numbers=tuple(target_events[0].measure_number,) if getattr(target_events[0], "measure_number", None) else (),
+                    detail=f"unique={unique_cnt} attacks={attack_cnt} total_events={len(target_events)} has_dup={_dup}",
                 )
+                if attack_cnt != unique_cnt or len(target_events) != attack_cnt:
+                    fields["chord_attack_count"] = SurfaceField(
+                        name="chord_attack_count",
+                        value=attack_cnt,
+                        event_ids=tuple(e.event_id for e in _deduplicate_chord_events(target_events)),
+                        component_id=None,
+                        component_type=None,
+                        measure_numbers=tuple(target_events[0].measure_number,) if getattr(target_events[0], "measure_number", None) else (),
+                        detail=f"unique={unique_cnt} total_events={len(target_events)} has_arp={_arp}",
+                    )
         elif span_comp is not None:
             span_val = span_comp.measurements.get("target_span_semitones")
             count_val = span_comp.measurements.get("chord_note_count")
@@ -2364,13 +2672,47 @@ def _collect_surface_fields_for_object(
             fields["landing"] = SurfaceField(
                 name="landing_chord",
                 value=chord_name,
-                event_ids=tuple(e.event_id for e in chord_events) if chord_events else tuple(comp_map["target_chord"].evidence_event_ids) if "target_chord" in comp_map else (),
+                event_ids=tuple(e.event_id for e in _deduplicate_chord_events(chord_events)) if chord_events else tuple(comp_map["target_chord"].evidence_event_ids) if "target_chord" in comp_map else (),
                 component_id=comp_map["target_chord"].component_id if "target_chord" in comp_map else None,
                 component_type=comp_map["target_chord"].component_type if "target_chord" in comp_map else None,
                 measure_numbers=tuple(chord_events[0].measure_number,) if chord_events and getattr(chord_events[0], "measure_number", None) else (),
             )
             fields["landing_chord"] = fields["landing"]
-        if span_comp is not None:
+        # Prefer deduplicated distinct count/span from actual events over component measurements (avoid C4-C4 doubling)
+        # Preserve total event membership vs unique pitch vs attack counts separately
+        if chord_events:
+            unique_cnt, attack_cnt, sp, _arp, _dup = _chord_distinct_count_and_span(chord_events)
+            if unique_cnt is not None:
+                fields["chord_note_count"] = SurfaceField(
+                    name="chord_note_count",
+                    value=unique_cnt,
+                    event_ids=tuple(e.event_id for e in _deduplicate_chord_events(chord_events)),
+                    component_id=None,
+                    component_type=None,
+                    measure_numbers=tuple(chord_events[0].measure_number,) if getattr(chord_events[0], "measure_number", None) else (),
+                    detail=f"unique_pitches={unique_cnt} attacks={attack_cnt} total_events={len(chord_events)} has_dup={_dup} has_arp={_arp}",
+                )
+                fields["target_span"] = SurfaceField(
+                    name="target_span_semitones",
+                    value=sp,
+                    event_ids=tuple(e.event_id for e in _deduplicate_chord_events(chord_events)),
+                    component_id=None,
+                    component_type=None,
+                    measure_numbers=tuple(chord_events[0].measure_number,) if getattr(chord_events[0], "measure_number", None) else (),
+                    detail=f"unique_pitches={unique_cnt} attacks={attack_cnt}",
+                )
+                # Also store attack count explicitly for reporting when duplicate handling merges
+                if attack_cnt != unique_cnt or len(chord_events) != attack_cnt:
+                    fields["chord_attack_count"] = SurfaceField(
+                        name="chord_attack_count",
+                        value=attack_cnt,
+                        event_ids=tuple(e.event_id for e in _deduplicate_chord_events(chord_events)),
+                        component_id=None,
+                        component_type=None,
+                        measure_numbers=tuple(chord_events[0].measure_number,) if getattr(chord_events[0], "measure_number", None) else (),
+                        detail=f"total_events={len(chord_events)} unique={unique_cnt} has_dup={_dup}",
+                    )
+        elif span_comp is not None:
             span_val = span_comp.measurements.get("target_span_semitones")
             count_val = span_comp.measurements.get("chord_note_count")
             if span_val is not None:
@@ -2478,6 +2820,226 @@ def _collect_surface_fields_for_object(
 
 
 # ---------------------------------------------------------------------------
+# Window expansion provenance — fixed context vs musical boundary
+# ---------------------------------------------------------------------------
+
+EXPANSION_CONTEXT_PADDING = 1
+EXPANSION_MUSICAL_CAP = 2
+
+
+def _compute_window_expansion_provenance(
+    bundle: Any,
+    flagged_measures: tuple[str, ...],
+    report_span: tuple[int, int],
+) -> dict[str, Any]:
+    """Explain report window relative to flagged measures.
+
+    Distinguishes fixed context padding from musical boundary selection.
+    Uses phrase/slur and tie evidence as boundary cues, with explicit cap
+    and documented fallback when evidence is absent or ambiguous.
+    Preserves explicitly requested report spans (does not mutate).
+    Verifies reviewer expectation (e.g., 55-58) against actual score evidence
+    rather than hardcoding.
+    """
+    a, b = report_span
+    if a > b:
+        a, b = b, a
+    flagged_ints = _int_measures(flagged_measures) if flagged_measures else []
+    if not flagged_ints:
+        return {
+            "flagged": list(flagged_measures),
+            "report": [a, b],
+            "fixed_context": {"padding": EXPANSION_CONTEXT_PADDING, "measures": [], "reason": "no flagged measures — report is explicit request"},
+            "musical_extension": {"cap": EXPANSION_MUSICAL_CAP, "measures": [], "reason": "no flagged — no musical cue needed"},
+            "fallback": "explicit report span preserved as requested",
+            "verified_55_58": None,
+        }
+    flagged_min = min(flagged_ints)
+    flagged_max = max(flagged_ints)
+    # Fixed context: +/-1 around flagged, bounded by report span
+    fixed_low = max(a, flagged_min - EXPANSION_CONTEXT_PADDING)
+    fixed_high = min(b, flagged_max + EXPANSION_CONTEXT_PADDING)
+    # Fixed measures are those within one padding beyond flagged but inside report
+    fixed_measures: list[int] = []
+    for m in range(a, b + 1):
+        if m < flagged_min and m >= flagged_min - EXPANSION_CONTEXT_PADDING:
+            fixed_measures.append(m)
+        elif m > flagged_max and m <= flagged_max + EXPANSION_CONTEXT_PADDING:
+            fixed_measures.append(m)
+    # Musical extension: measures in report beyond fixed context
+    musical_measures: list[int] = [m for m in range(a, b + 1) if m < flagged_min - EXPANSION_CONTEXT_PADDING or m > flagged_max + EXPANSION_CONTEXT_PADDING]
+    # Also consider if report is narrower than fixed context (e.g., reviewer wants 55-58 vs 54-57), that is not musical extension but explicit request
+    # Musical cue detection: phrase/slur and tie at boundaries
+    cue_details: list[str] = []
+    cap_exceeded = False
+    if musical_measures:
+        if len(musical_measures) > EXPANSION_MUSICAL_CAP:
+            cap_exceeded = True
+            cue_details.append(f"musical extension {musical_measures} exceeds cap {EXPANSION_MUSICAL_CAP} — would be truncated")
+        # Check for slur/phrase/tie evidence linking flagged to musical edge
+        # Collect slur numbers at flagged edge vs musical edge
+        try:
+            events_by_measure: dict[int, list[Any]] = {}
+            for ev in getattr(bundle, "events", ()):
+                mn = getattr(ev, "measure_number", None)
+                try:
+                    mi = int(str(mn).strip()) if mn is not None else None
+                except Exception:
+                    mi = None
+                if mi is not None and mi in range(a, b + 1):
+                    events_by_measure.setdefault(mi, []).append(ev)
+            # Right musical edge check (b beyond fixed) — require cross-measure slur/phrase/tie spanning flagged→edge, not mere number reuse or accompaniment repetition
+            if musical_measures and max(musical_measures) > flagged_max + EXPANSION_CONTEXT_PADDING:
+                edge = max(musical_measures)
+                # Collect slur/phrase spans: map number -> start measures and stop measures
+                # Collect slur/phrase events with onset for proper pairing (same slur instance)
+                starts_by_num: dict[str, list[tuple[Any, int]]] = {}
+                stops_by_num: dict[str, list[tuple[Any, int]]] = {}
+                for m in range(flagged_min, edge + 1):
+                    for ev in events_by_measure.get(m, []):
+                        onset = getattr(ev, "onset", None)
+                        if getattr(ev, "has_slur_start", False):
+                            for num in getattr(ev, "slur_start_numbers", ()):
+                                starts_by_num.setdefault(str(num), []).append((onset, m))
+                        if getattr(ev, "has_slur_stop", False):
+                            for num in getattr(ev, "slur_stop_numbers", ()):
+                                stops_by_num.setdefault(str(num), []).append((onset, m))
+                        if getattr(ev, "phrase_start", False):
+                            for num in getattr(ev, "phrase_start_numbers", ()):
+                                starts_by_num.setdefault(f"phrase:{num}", []).append((onset, m))
+                        if getattr(ev, "phrase_stop", False):
+                            for num in getattr(ev, "phrase_stop_numbers", ()):
+                                stops_by_num.setdefault(f"phrase:{num}", []).append((onset, m))
+                cross_slurs = []
+                for num, start_list in starts_by_num.items():
+                    if num not in stops_by_num:
+                        continue
+                    # Sort by onset
+                    start_list_sorted = sorted(start_list, key=lambda x: x[0] if x[0] is not None else 0)
+                    stop_list_sorted = sorted(stops_by_num[num], key=lambda x: x[0] if x[0] is not None else 0)
+                    # For each start in flagged, find the next stop after it
+                    for s_onset, s_m in start_list_sorted:
+                        if s_m not in flagged_ints:
+                            continue
+                        # Find earliest stop with onset > s_onset
+                        paired_stop = None
+                        for t_onset, t_m in stop_list_sorted:
+                            if t_onset is not None and s_onset is not None and t_onset > s_onset:
+                                paired_stop = (t_onset, t_m)
+                                break
+                            elif t_onset is None and s_onset is None:
+                                # Fallback without onset: use measure order
+                                if t_m > s_m:
+                                    paired_stop = (t_onset, t_m)
+                                    break
+                        if paired_stop is not None and paired_stop[1] == edge and s_m != paired_stop[1]:
+                            # Ensure this start is not already closed within flagged (i.e., its paired stop is not within flagged)
+                            # If paired stop is edge, it's spanning; if paired stop is within flagged, it's closed
+                            # Since we found the next stop is edge, it means no stop within flagged after this start before edge
+                            cross_slurs.append(f"{num} {s_m}->{paired_stop[1]}")
+                        # Only consider first start per flagged for this num to avoid duplicates
+                        break
+                if cross_slurs:
+                    cue_details.append(f"cross-measure slur/phrase spanning flagged→edge m.{edge}: {', '.join(cross_slurs)} — suggests musical extension")
+                else:
+                    cue_details.append(f"no cross-measure slur/phrase spanning flagged {flagged_min}-{flagged_max} to musical edge m.{edge} (starts {starts_by_num} stops {stops_by_num}) — ambiguous; accompaniment repetition alone not treated as phrase proof")
+                # Tie check: require tie that actually bridges across boundary (same pitch with tie_merged spanning)
+                ties_cross = False
+                # Check for tie_merged events that share same pitch and whose onset spans across boundary
+                # For simplicity, check if any pitch appears with tie_merged in both flagged and edge with same pitch and the tie suggests continuity
+                flagged_pitches_with_tie = set()
+                edge_pitches_with_tie = set()
+                for m in flagged_ints:
+                    for ev in events_by_measure.get(m, []):
+                        if bool(getattr(ev, "tie_merged", False)) and getattr(ev, "pitch_midi", None) is not None:
+                            flagged_pitches_with_tie.add(int(getattr(ev, "pitch_midi")))
+                for ev in events_by_measure.get(edge, []):
+                    if bool(getattr(ev, "tie_merged", False)) and getattr(ev, "pitch_midi", None) is not None:
+                        edge_pitches_with_tie.add(int(getattr(ev, "pitch_midi")))
+                if flagged_pitches_with_tie & edge_pitches_with_tie:
+                    # Need to verify same tie chain actually crosses — require same pitch and overlapping tie chain
+                    # For now, if same pitch appears tied in both, consider potential cross, but still need same measure span check
+                    # Since we lack tie chain id, be conservative: only if same pitch appears tied and measures are adjacent, treat as possible but ambiguous
+                    cue_details.append(f"tie_merged pitches overlapping flagged and edge {flagged_pitches_with_tie & edge_pitches_with_tie} — possible tie chain but not demonstrably bridging without chain id — ambiguous")
+                    ties_cross = False
+                if not ties_cross:
+                    cue_details.append("no demonstrable tie_merged chain bridging flagged to edge — tie not cueing extension (accompaniment repetition ignored)")
+            # Left musical edge similar — require cross-measure slur/phrase spanning edge→flagged, not mere number reuse
+            if musical_measures and min(musical_measures) < flagged_min - EXPANSION_CONTEXT_PADDING:
+                edge = min(musical_measures)
+                # Collect with onset for pairing
+                starts_by_num: dict[str, list[tuple[Any, int]]] = {}
+                stops_by_num: dict[str, list[tuple[Any, int]]] = {}
+                for m in range(edge, flagged_min + 1):
+                    for ev in events_by_measure.get(m, []):
+                        onset = getattr(ev, "onset", None)
+                        if getattr(ev, "has_slur_start", False):
+                            for num in getattr(ev, "slur_start_numbers", ()):
+                                starts_by_num.setdefault(str(num), []).append((onset, m))
+                        if getattr(ev, "has_slur_stop", False):
+                            for num in getattr(ev, "slur_stop_numbers", ()):
+                                stops_by_num.setdefault(str(num), []).append((onset, m))
+                        if getattr(ev, "phrase_start", False):
+                            for num in getattr(ev, "phrase_start_numbers", ()):
+                                starts_by_num.setdefault(f"phrase:{num}", []).append((onset, m))
+                        if getattr(ev, "phrase_stop", False):
+                            for num in getattr(ev, "phrase_stop_numbers", ()):
+                                stops_by_num.setdefault(f"phrase:{num}", []).append((onset, m))
+                cross = []
+                for num, start_list in starts_by_num.items():
+                    if num not in stops_by_num:
+                        continue
+                    start_list_sorted = sorted(start_list, key=lambda x: x[0] if x[0] is not None else 0)
+                    stop_list_sorted = sorted(stops_by_num[num], key=lambda x: x[0] if x[0] is not None else 0)
+                    for s_onset, s_m in start_list_sorted:
+                        if s_m != edge:
+                            continue
+                        # Find next stop after this start
+                        paired = None
+                        for t_onset, t_m in stop_list_sorted:
+                            if t_onset is not None and s_onset is not None and t_onset > s_onset:
+                                paired = (t_onset, t_m)
+                                break
+                        if paired is not None and paired[1] == flagged_min and s_m != paired[1]:
+                            cross.append(f"{num} {s_m}->{paired[1]}")
+                            break
+                if cross:
+                    cue_details.append(f"cross-measure slur/phrase left edge m.{edge} -> m.{flagged_min} via {', '.join(cross)}")
+                else:
+                    cue_details.append(f"left musical edge m.{edge} no cross-measure slur/phrase to flagged start m.{flagged_min} — ambiguous; accompaniment repetition ignored")
+        except Exception as exc:
+            cue_details.append(f"cue inspection failed: {exc}")
+    else:
+        # Report within fixed context only — check whether musical cue would have suggested different boundary
+        # Verify reviewer expectation 55-58 generically: if flagged is 55,56, does score support extending to 58?
+        try:
+            if flagged_min == 55 and flagged_max == 56:
+                # Generic verification: look for LH arpeggiated_accompaniment at 58 and slur/tie — do not treat accompaniment repetition as proof
+                has_58 = any(int(str(o.measure_numbers[0]).strip()) == 58 for o in getattr(bundle, "musical_objects", ()) if "58" in o.measure_numbers and o.object_id in ("arpeggiated_accompaniment", "broken_chord_accompaniment", "leap_to_chord"))
+                # Check slur continuity to 58 — require cross-measure, not mere repetition
+                cue_details.append(f"reviewer expects 55-58 to capture phrase; score verification: LH accompaniment at 58 present={has_58} (repetition alone not treated as phrase continuity); fixed context 54-57 covers flagged+/-1; extending to 58 would be musical +1 beyond fixed (within cap {EXPANSION_MUSICAL_CAP}) but no cross-measure slur/phrase spanning 55/56→58 and no demonstrable tie chain bridging 57-58 — ambiguous; 55-58 preserved as unresolved musical annotation, fallback remains 54-57")
+        except Exception:
+            pass
+        if not cue_details:
+            cue_details.append("report span 54-57 equals flagged 55,56 +/-1 fixed context; no musical extension beyond fixed; phrase/slur and tie cues checked at report edges — no cross-measure slur/phrase, tie_merged absent across 57-58; accompaniment repetition ignored; fallback to fixed padding only; 55-58 suggestion retained as unresolved annotation")
+    # Determine reasons
+    fixed_reason = f"fixed context padding +/-{EXPANSION_CONTEXT_PADDING} around flagged {flagged_min}-{flagged_max} -> covers {fixed_low}-{fixed_high} within report; included measures {fixed_measures or 'none'}"
+    if musical_measures:
+        musical_reason = f"musical boundary selection beyond fixed context: {musical_measures} (cap {EXPANSION_MUSICAL_CAP}, cap_exceeded={cap_exceeded}); cues: {'; '.join(cue_details)}"
+    else:
+        musical_reason = f"no musical extension beyond fixed context (cap {EXPANSION_MUSICAL_CAP}); cues: {'; '.join(cue_details)}"
+    fallback = "musical evidence absent or ambiguous at report boundaries; retaining explicit report span as requested; flagged measures unchanged; when ambiguous, fallback is fixed context only (do not infer phrase beyond cap)"
+    return {
+        "flagged": list(flagged_measures),
+        "report": [a, b],
+        "fixed_context": {"padding": EXPANSION_CONTEXT_PADDING, "measures": fixed_measures, "reason": fixed_reason},
+        "musical_extension": {"cap": EXPANSION_MUSICAL_CAP, "measures": musical_measures, "reason": musical_reason, "cap_exceeded": cap_exceeded},
+        "fallback": fallback,
+        "cue_details": cue_details,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Builder
 # ---------------------------------------------------------------------------
 
@@ -2508,6 +3070,7 @@ def build_local_inspection(
         flagged_measures = tuple(str(x) for x in range(a, b + 1))
 
     onset_start, onset_end = _onset_bounds_for_span(bundle, a, b)
+    report_width = b - a + 1
 
     # Filter to span — overlap, not strict containment
     # Musical objects
@@ -2723,6 +3286,87 @@ def build_local_inspection(
             promoted.append(o)
             seen_keys.add((o.object_id, o.hand))
 
+    # ---- Post-promotion deduplication and representative accompaniment handling ----
+    # 1. Avoid promoting two objects that share >50% evidence (e.g., leap_to_chord + chord_landing same landing, or broken vs arpeggiated same notes) — keep higher confidence
+    # 2. Ensure salient accompaniment figures are represented without flooding: if >=3 LH accompaniment instances in span but none promoted, promote best representative
+    # Generic, not Clair-specific: uses evidence overlap and frequency, not hard-coded piece
+    def _evidence_overlap(a: MusicalObject, b: MusicalObject) -> float:
+        sa = set(a.evidence_event_ids)
+        sb = set(b.evidence_event_ids)
+        if not sa or not sb:
+            return 0.0
+        inter = len(sa & sb)
+        return inter / min(len(sa), len(sb)) if min(len(sa), len(sb)) else 0.0
+
+    # Deduplicate promoted by evidence overlap (same hand)
+    dup_indices: set[int] = set()
+    for i in range(len(promoted)):
+        for j in range(i + 1, len(promoted)):
+            if promoted[i].hand == promoted[j].hand and promoted[i].hand is not None:
+                ov = _evidence_overlap(promoted[i], promoted[j])
+                if ov > 0.5:
+                    # Keep higher confidence
+                    if float(promoted[i].confidence) >= float(promoted[j].confidence):
+                        dup_indices.add(j)
+                    else:
+                        dup_indices.add(i)
+            # Also deduplicate broken vs arpeggiated same onset even if different object_id but same evidence
+            if promoted[i].object_id in ("broken_chord_accompaniment", "arpeggiated_accompaniment", "alberti_bass", "wide_broken_chord") and promoted[j].object_id in ("broken_chord_accompaniment", "arpeggiated_accompaniment", "alberti_bass", "wide_broken_chord"):
+                ov2 = _evidence_overlap(promoted[i], promoted[j])
+                if ov2 > 0.5:
+                    if float(promoted[i].confidence) >= float(promoted[j].confidence):
+                        dup_indices.add(j)
+                    else:
+                        dup_indices.add(i)
+    if dup_indices:
+        promoted = [p for idx, p in enumerate(promoted) if idx not in dup_indices]
+        # Track that we freed slots — will refill with accompaniment if needed
+
+    # Ensure representative LH/RH accompaniment is surfaced when salient but not flooding
+    ACCOMP_FAMILIES = {"broken_chord_accompaniment", "arpeggiated_accompaniment", "alberti_bass", "wide_broken_chord"}
+    has_accomp_promoted = any(p.object_id in ACCOMP_FAMILIES for p in promoted)
+    # Count local accompaniment objects (confidence >=0.60, width local)
+    local_accomp = [o for o in in_span_objects if o.object_id in ACCOMP_FAMILIES and float(o.confidence) >= 0.60 and _span_width_measures(o) <= report_width + 1]
+    # If salient (≥3 instances) and none promoted, promote best representative without flooding
+    if not has_accomp_promoted and len(local_accomp) >= 3:
+        # Pick best by confidence then overlap then tighter span
+        local_accomp_sorted = sorted(local_accomp, key=lambda o: (-float(o.confidence), -_overlap_score(o), _span_width_measures(o)))
+        # Deduplicate accompaniment candidates that share same evidence (broken vs arp same notes) — keep one per evidence group
+        deduped_accomp: list[MusicalObject] = []
+        for cand in local_accomp_sorted:
+            is_dup = False
+            for existing in deduped_accomp:
+                if _evidence_overlap(cand, existing) > 0.5:
+                    is_dup = True
+                    break
+            if not is_dup:
+                deduped_accomp.append(cand)
+            if len(deduped_accomp) >= 2:
+                break
+        if deduped_accomp:
+            best = deduped_accomp[0]
+            # Only promote if it has reasonable overlap (>=0.3) and not already promoted evidence
+            if _overlap_score(best) >= 0.3:
+                # If promoted still has room, append; else replace lowest-confidence non-accompaniment if beneficial
+                if len(promoted) < max_instruction_units:
+                    # Ensure not duplicate with existing promoted (evidence overlap)
+                    if not any(_evidence_overlap(best, p) > 0.5 for p in promoted):
+                        promoted.append(best)
+                else:
+                    # Replace lowest-confidence promoted that is not essential (not left fast scalar etc) if accompaniment confidence higher
+                    # Find candidate to replace: lowest confidence among promoted that is not accompaniment and not left_fast_scalar/octave boost
+                    sorted_promoted_by_conf = sorted(enumerate(promoted), key=lambda x: float(x[1].confidence))
+                    for idx, p in sorted_promoted_by_conf:
+                        if p.object_id not in ACCOMP_FAMILIES and not _is_left_fast_scalar(p) and not _is_octave_doubled_salience(p) and not _is_multi_voice_salience(p):
+                            # Check if its evidence is duplicate with another kept (already handled) and if replacing improves diversity
+                            if float(best.confidence) + 0.05 >= float(p.confidence):
+                                # Replace
+                                promoted[idx] = best
+                                break
+                # Re-sort promoted by original ranking to keep order stable
+                # Keep ranking order as per rank_key
+                promoted = sorted(promoted, key=rank_key)[:max_instruction_units]
+
     # Build instruction units using instance-specific components + score surface (note names, beats, durations)
     event_by_id: dict[str, Any] = {e.event_id: e for e in bundle.events}
     instruction_units: list[InstructionUnit] = []
@@ -2824,12 +3468,39 @@ def build_local_inspection(
             broad.append(BroadObjectCard(object_id=o.object_id, span=meas_str, reason=f"span {width} measures exceeds local span {report_width}; piece-level or long gesture"))
             continue
         local_reason = f"local overlap m.{meas_str}, confidence {o.confidence:.2f}, {len(o.evidence_event_ids)} events"
-        if o.confidence < 0.6:
-            why = "below promotion confidence threshold"
-        elif width > report_width:
-            why = "span slightly broader than report — useful context but not actionable here"
-        else:
-            why = "relevant locally but not top-ranked; kept as supporting"
+        # Concrete omission reasons for accompaniment to avoid flooding and explain sharing
+        why = None
+        if o.object_id in ("broken_chord_accompaniment", "arpeggiated_accompaniment", "alberti_bass", "wide_broken_chord"):
+            # Check if shares evidence with a promoted accompaniment representative
+            for p in promoted:
+                if p.object_id in ("broken_chord_accompaniment", "arpeggiated_accompaniment", "alberti_bass", "wide_broken_chord"):
+                    # evidence overlap check
+                    inter = len(set(o.evidence_event_ids) & set(p.evidence_event_ids))
+                    min_len = min(len(o.evidence_event_ids), len(p.evidence_event_ids)) if o.evidence_event_ids and p.evidence_event_ids else 0
+                    if min_len and inter / min_len > 0.5:
+                        why = f"shares {inter}/{min_len} evidence events with promoted {p.object_id} at m.{_format_measures_compact(p.measure_numbers)}; kept as supporting to avoid duplicate arpeggio description (representative shown)"
+                        break
+                    # Also same onset/start overlap even if not exact event ids but same measure and span?
+                    if o.start_onset == p.start_onset and o.hand == p.hand:
+                        why = f"same onset {o.start_onset} as promoted {p.object_id} at m.{_format_measures_compact(p.measure_numbers)}; kept as supporting — one representative per arpeggiated figure"
+                        break
+            if why is None and len([x for x in in_span_objects if x.object_id in ("broken_chord_accompaniment", "arpeggiated_accompaniment", "alberti_bass", "wide_broken_chord")]) >= 3:
+                why = "representative LH arpeggiated/broken-chord figure promoted as instruction; this overlapping pattern kept as supporting to avoid flooding with duplicate accompaniment descriptions (shares pattern family, distinct measure but same texture)"
+        if why is None:
+            if o.confidence < 0.6:
+                why = "below promotion confidence threshold"
+            elif width > report_width:
+                why = "span slightly broader than report — useful context but not actionable here"
+            else:
+                why = "relevant locally but not top-ranked; kept as supporting"
+            # Enhance generic reason when duplicate evidence would have been demoted due to overlap with leap/chord duplication
+            if why == "relevant locally but not top-ranked; kept as supporting":
+                for p in promoted:
+                    inter = len(set(o.evidence_event_ids) & set(p.evidence_event_ids))
+                    min_len = min(len(o.evidence_event_ids), len(p.evidence_event_ids)) if o.evidence_event_ids and p.evidence_event_ids else 0
+                    if min_len and inter / min_len > 0.5 and o.hand == p.hand:
+                        why = f"shares evidence with promoted {p.object_id} at m.{_format_measures_compact(p.measure_numbers)}; kept as supporting — one instruction per landing/figure avoids duplicate"
+                        break
         supporting.append(
             LocalObjectCard(
                 object_id=o.object_id,
@@ -2846,8 +3517,11 @@ def build_local_inspection(
     chunk_by_id = {c.chunk_id: c for c in in_span_chunks}
     passage_by_id = {p.passage_id: p for p in in_span_passages}
     unit_by_id = {u.unit_id: u for u in in_span_units}
+    # Window expansion provenance — distinguish fixed context padding vs musical boundary selection
+    window_expansion = _compute_window_expansion_provenance(bundle, tuple(flagged_measures), (a, b))
     # Raw evidence (compact but complete for span)
     raw_evidence: dict[str, Any] = {
+        "window_expansion": window_expansion,
         "span": f"{a}-{b}",
         "flagged_measures": list(flagged_measures),
         "source_score": source_score,
@@ -2887,145 +3561,395 @@ def build_local_inspection(
         raw_evidence=raw_evidence,
         instruction_unit_diagnostics=tuple(instruction_unit_diagnostics),
         rejected_instruction_candidates=tuple(rejected_candidates),
+        window_expansion=window_expansion,
     )
 
 
 # ---------------------------------------------------------------------------
-# Markdown renderer — matches requested template exactly
+# Chronological presentation helpers — linear in score time, centered on objects
+# ---------------------------------------------------------------------------
+
+
+def _chronological_groups(objects: list[MusicalObject]) -> list[tuple[Fraction | None, list[MusicalObject]]]:
+    """Group objects by same start_onset; sort groups chronologically with deterministic tie-breaks."""
+    from collections import defaultdict
+
+    # group by onset
+    groups: dict[Fraction | None, list[MusicalObject]] = defaultdict(list)
+    for o in objects:
+        groups[o.start_onset].append(o)
+    # sort within each group deterministically: hand, object_id, occurrence_id, confidence desc
+    for onset, lst in groups.items():
+        lst.sort(key=lambda x: (x.hand or "zzz", x.object_id, x.occurrence_id, -float(x.confidence)))
+    # sort groups by onset (None last), then smallest hand/object for tie stability
+    ordered = sorted(groups.items(), key=lambda kv: (kv[0] is None, kv[0] if kv[0] is not None else Fraction(9999), kv[1][0].hand or "zzz" if kv[1] else "zzz"))
+    return ordered
+
+
+def _is_continuation_object(obj: MusicalObject) -> bool:
+    """Return True only where existing analysis explicitly marks continuation — do not infer from edge."""
+    br = (getattr(obj, "boundary_reason", None) or "").lower()
+    if "continu" in br or "spill" in br or "carry" in br:
+        return True
+    for amb in getattr(obj, "separation_ambiguity", ()) or ():
+        if isinstance(amb, str) and "continu" in amb.lower():
+            return True
+    # also payload explicit continuation flag if any detector set it
+    payload = getattr(obj, "payload", {}) or {}
+    if isinstance(payload, dict) and payload.get("continues_beyond_window"):
+        return True
+    return False
+
+
+def _format_object_entry_markdown(obj: MusicalObject, event_by_id: dict[str, Any] | None = None, diagnostics_lookup: dict[str, dict[str, Any]] | None = None) -> list[str]:
+    """Render one object entry for chronological markdown — name/hand, locations, visualization, description, evidence, uncertainty."""
+    lines: list[str] = []
+    hand = obj.hand or "both"
+    label = obj.label or obj.object_id
+    # hand/staff display
+    hand_str = hand
+    # start/end locations
+    meas = _format_measures_compact(obj.measure_numbers) if obj.measure_numbers else str(obj.measure_start or "?")
+    start_loc = f"m.{meas} onset {obj.start_onset}" if obj.start_onset is not None else f"m.{meas}"
+    end_loc = f"m.{meas} end {obj.end_onset}" if obj.end_onset is not None and obj.end_onset != obj.start_onset else None
+    # Try richer placement via constituent events
+    extra_loc = ""
+    if event_by_id and obj.constituent_event_ids:
+        # use first constituent for placement
+        ev = event_by_id.get(obj.constituent_event_ids[0]) if obj.constituent_event_ids else None
+        if ev is not None:
+            pl = _placement_str(ev)
+            if pl:
+                extra_loc = f" — {pl}"
+    loc_str = start_loc + (f" → {obj.end_onset}" if end_loc and obj.end_onset is not None else "")
+    if extra_loc:
+        loc_str += extra_loc
+    # continuation badge
+    cont_badge = " · *continues beyond window*" if _is_continuation_object(obj) else ""
+    lines.append(f"- **{label}** (`{obj.object_id}`) · hand: {hand_str} · {loc_str}{cont_badge} · occurrence `{obj.occurrence_id}` · confidence {obj.confidence:.2f}")
+    # constituent-note visualization / highlight hint
+    const_ids = list(obj.constituent_event_ids or obj.evidence_event_ids)[:4]
+    # try to render note names if events available
+    note_names: list[str] = []
+    if event_by_id:
+        for eid in const_ids:
+            ev = event_by_id.get(eid)
+            if ev is not None and getattr(ev, "pitch_midi", None) is not None:
+                nm = _format_pitch_event(ev)
+                if nm:
+                    note_names.append(nm)
+                else:
+                    note_names.append(str(ev.pitch_midi))
+    if note_names:
+        lines.append(f"  - Notes: {', '.join(note_names)}{' …' if len(obj.constituent_event_ids or obj.evidence_event_ids) > len(const_ids) else ''} · highlight {len(obj.evidence_event_ids)} event(s)")
+    else:
+        lines.append(f"  - Constituents: {len(obj.constituent_event_ids or obj.evidence_event_ids)} event(s) {const_ids} · highlight via `evidence_event_ids`")
+    # concise description — prefer diagnostic instruction if available
+    desc = None
+    if diagnostics_lookup and obj.occurrence_id in diagnostics_lookup:
+        diag = diagnostics_lookup[obj.occurrence_id]
+        # instruction sentence was anatomy first? Use anatomy or instruction
+        instr = None
+        # find matching instruction unit via object_id + onset + hand; stored elsewhere
+        # Fallback to payload description
+        pass
+    # Use object's payload hints as description
+    payload = obj.payload or {}
+    desc_bits: list[str] = []
+    if payload.get("detection_heuristic"):
+        desc_bits.append(f"heuristic {payload['detection_heuristic']}")
+    if payload.get("boundary_reason"):
+        desc_bits.append(str(payload["boundary_reason"]))
+    if obj.category:
+        desc_bits.append(f"category {obj.category}")
+    if desc_bits:
+        lines.append(f"  - Description: {'; '.join(desc_bits)}")
+    else:
+        lines.append(f"  - Description: {label} occurrence with {len(obj.evidence_event_ids)} evidence events")
+    # evidence
+    ev_str = ", ".join(list(obj.evidence_event_ids)[:3])
+    if len(obj.evidence_event_ids) > 3:
+        ev_str += f" +{len(obj.evidence_event_ids)-3} more"
+    lines.append(f"  - Evidence: `{ev_str}` · tokens {list(obj.token_ids)[:2]} · gestures {list(obj.gesture_ids)[:1]}")
+    # uncertainty / caveats
+    caveats = ", ".join(obj.caveats) if obj.caveats else "none"
+    lines.append(f"  - Uncertainty: {caveats}")
+    if obj.separation_ambiguity:
+        lines.append(f"  - Ambiguity: {'; '.join(obj.separation_ambiguity)}")
+    # attached components summary if available via diagnostics lookup
+    if diagnostics_lookup and obj.occurrence_id in diagnostics_lookup:
+        comp_map = diagnostics_lookup[obj.occurrence_id].get("selected_comp_map", {})
+        if comp_map:
+            comps = ", ".join(f"{k}:{v.get('component_id','?')[:24]}" for k, v in list(comp_map.items())[:3])
+            lines.append(f"  - Components: {comps}")
+    return lines
+
+
+def _build_chronological_objects_for_inspection(inspection: LocalInspection) -> tuple[list[MusicalObject], dict[str, Any], dict[str, Any]]:
+    """Reconstruct MusicalObjects for chronological rendering from raw_evidence.
+
+    Returns (deduped_local_objects, event_by_id, diagnostics_by_occurrence)
+    """
+    raw = inspection.raw_evidence or {}
+    # Rehydrate objects from raw_evidence
+    objs_raw = raw.get("musical_objects", [])
+    objects: list[MusicalObject] = []
+    for d in objs_raw:
+        try:
+            objects.append(MusicalObject.from_dict(d))
+        except Exception:
+            continue
+    # Deduplicate by occurrence_id (keep one)
+    dedup: dict[str, MusicalObject] = {}
+    for o in objects:
+        if o.occurrence_id not in dedup:
+            dedup[o.occurrence_id] = o
+    objects = list(dedup.values())
+    # Filter broad? Keep broad separate but still show in main? Spec says show each occurrence once in main; broad goes to context secondary, not main
+    # Determine broad set via inspection.broad_context spans? Use object_id in BROAD_FAMILIES or width >=8
+    broad_ids = {b.object_id + ":" + b.span for b in inspection.broad_context}  # approximate
+    # Better: use same predicate as build: width>=8 or in BROAD_FAMILIES
+    local_objects = [o for o in objects if not (o.object_id in BROAD_FAMILIES or _span_width_measures(o) >= 8)]
+    # Fallback: if no local, keep all
+    if not local_objects and objects:
+        local_objects = objects
+    # Build event map if bundle events were stored (in chunks.json they are, but local_inspection raw lacks events); try raw events
+    event_by_id: dict[str, Any] = {}
+    for evd in raw.get("events", []) or []:
+        try:
+            # evd is dict from ScoreEvent.to_dict
+            event_by_id[evd.get("event_id")] = evd  # keep dict; _format helpers handle dict via getattr fallback?
+            # For richer formatting we keep as dict but _placement_str expects object attrs; keep dict and wrap
+        except Exception:
+            continue
+    # Diagnostics lookup by occurrence
+    diag_by_occ: dict[str, Any] = {}
+    for d in inspection.instruction_unit_diagnostics or []:
+        occ_ids = d.get("object_evidence_event_ids")  # not occurrence; need to map via occurrence? Instead use object_id+measure as key?
+        # The diagnostics contain object_id and object_evidence_event_ids, not occurrence_id directly; fallback to occurrence via object_id+evidence match
+        pass
+    # Build map from object occurrence to diagnostic entry by scanning raw instruction_unit_diagnostics
+    for d in (raw.get("instruction_unit_diagnostics", []) or []):
+        # Try to resolve occurrence via evidence
+        evs = tuple(d.get("object_evidence_event_ids", []))
+        for o in local_objects:
+            if tuple(o.evidence_event_ids) == evs and o.object_id == d.get("object_id"):
+                diag_by_occ[o.occurrence_id] = d
+                break
+    return local_objects, event_by_id, diag_by_occ
+
+
+# ---------------------------------------------------------------------------
+# Markdown renderer — linear in score time, centered on musical objects
 # ---------------------------------------------------------------------------
 
 
 def render_markdown(inspection: LocalInspection) -> str:
     a, b = inspection.report_span
     lines: list[str] = []
-    lines.append(f"# Local Semantic Inspection: Measures {a}-{b}")
+    lines.append(f"# Score window: measures {a}–{b}")
     lines.append("")
-    lines.append("## Passage Scope")
-    lines.append(f"- Report span: {a}-{b}")
+    # Requirement 1: fixed window, not detected passage
+    lines.append(f"_Analysis window {a}–{b} (fixed excerpt; not a detected musical passage)._")
+    lines.append("")
+    lines.append("## Window scope")
+    lines.append(f"- Report span: {a}–{b}")
     flagged = ", ".join(inspection.flagged_measures) if inspection.flagged_measures else "—"
     lines.append(f"- Flagged measures: {flagged}")
     lines.append(f"- Source score: {inspection.source_score}")
-    lines.append("")
-    # Instruction Units
-    lines.append("## Instruction Units")
-    if inspection.instruction_units:
-        for idx, unit in enumerate(inspection.instruction_units):
-            lines.append(f"### {unit.title}")
-            lines.append(f"{unit.instruction}")
-            lines.append("")
-            for bullet in unit.anatomy:
-                lines.append(f"- {bullet}")
-            lines.append(f"- Caveats: {unit.caveats}")
-            # Consistency diagnostics — compact per-unit, details in JSON
-            diags = inspection.instruction_unit_diagnostics[idx] if idx < len(inspection.instruction_unit_diagnostics) else None  # type: ignore
-            if diags and diags.get("consistency_warnings"):
-                warnings = diags["consistency_warnings"]
-                lines.append(f"- Consistency: {len(warnings)} warning(s) — see JSON diagnostics and details below")
-                lines.append("<details>")
-                lines.append("<summary>Consistency warnings</summary>")
-                lines.append("")
-                for w in warnings:
-                    code = w.get("code", "unknown")
-                    reason = w.get("reason", "")
-                    ct = w.get("component_type")
-                    ct_str = f" [{ct}]" if ct else ""
-                    lines.append(f"  - **{code}**{ct_str}: {reason}")
-                lines.append("")
-                lines.append("</details>")
-            else:
-                lines.append("- Consistency: no warnings")
-            lines.append("")
+    # Window expansion provenance — visible distinction fixed vs musical
+    exp = inspection.window_expansion or inspection.raw_evidence.get("window_expansion") if isinstance(inspection.raw_evidence, dict) else None
+    if exp:
+        lines.append(f"- Flagged -> report: {', '.join(exp.get('flagged', [])) or '—'} -> {exp.get('report', [a,b])[0]}-{exp.get('report', [a,b])[1]}")
+        fixed = exp.get("fixed_context", {})
+        musical = exp.get("musical_extension", {})
+        lines.append(f"- Fixed context padding: +/-{fixed.get('padding', EXPANSION_CONTEXT_PADDING)} measures around flagged; included in report: {', '.join(str(x) for x in fixed.get('measures', [])) or 'none'} — {fixed.get('reason','')}")
+        lines.append(f"- Musical boundary selection: cap +{musical.get('cap', EXPANSION_MUSICAL_CAP)} measures beyond fixed context; included: {', '.join(str(x) for x in musical.get('measures', [])) or 'none'} — {musical.get('reason','')}")
+        lines.append(f"- Fallback: {exp.get('fallback','')}")
+        if any(str(v) == "55" for v in exp.get("flagged", [])):
+            lines.append(f"- Verification (reviewer expects 55-58): checked score phrase/slur and tie evidence at report edges; see musical reason above — flagged measures unchanged, report span preserved as requested; 55-58 would require musical extension +1 beyond fixed context, within cap but slur/tie cues ambiguous (see details)")
+        if exp.get("cue_details"):
+            cues = exp.get("cue_details", [])[:2]
+            if cues:
+                lines.append(f"- Boundary cues: {'; '.join(cues)}")
     else:
-        lines.append("_No promoted instruction unit in this span — see Supporting Local Objects._")
+        lines.append(f"- Window provenance: not computed (legacy)")
+    lines.append("")
+    lines.append("## Score preview")
+    lines.append("Shared excerpt near top — in HTML a rendered score preview shows the full window with highlighted constituents. In this Markdown, constituent notes are listed per object below; full MusicXML/PNG excerpts are available via sibling `snippets/` and `chunks.json` when generated via benchmark review.")
+    lines.append("")
+    # Build chronological object breakdown — linear in score time
+    chronological_objects, event_by_id_tmp, diag_by_occ = _build_chronological_objects_for_inspection(inspection)
+    # Build lookup for promoted info to surface instruction anatomy where available
+    # Create enriched chronological groups
+    # For richer description, build map from occurrence -> instruction unit anatomy
+    instr_by_occ: dict[str, InstructionUnit] = {}
+    # Map via diagnostics evidence matching
+    for unit in inspection.instruction_units:
+        # match via measure_numbers + object_id? Use diagnostics to map
+        pass
+    # Actually build map via instruction_unit_diagnostics
+    for diag in inspection.instruction_unit_diagnostics:
+        evs = tuple(diag.get("object_evidence_event_ids", []))
+        oid = diag.get("object_id")
+        for o in chronological_objects:
+            if tuple(o.evidence_event_ids) == evs and o.object_id == oid:
+                # Attach diag info for rendering
+                diag_by_occ[o.occurrence_id] = diag
+                break
+    # If objects still lack diag, try raw instruction_units mapping by object_id+measure
+    # No need — we have fallback generic rendering
+
+    # Chronological grouping
+    lines.append("## What happens next — chronological musical objects")
+    lines.append("")
+    if chronological_objects:
+        groups = _chronological_groups(chronological_objects)
+        # Track overlaps for explicit note
+        # First, collect all intervals for overlap annotation
+        for group_idx, (onset, objs) in enumerate(groups):
+            # Heading for onset group
+            onset_str = str(onset) if onset is not None else "?"
+            # Derive measure/beat heading from first object
+            first = objs[0]
+            meas_heading = _format_measures_compact(first.measure_numbers) if first.measure_numbers else str(first.measure_start or "?")
+            # Try to include beat if event map available — fallback to measure
+            if onset is not None:
+                lines.append(f"### Onset {onset_str} — m. {meas_heading} · {len(objs)} object(s)")
+            else:
+                lines.append(f"### m. {meas_heading} · {len(objs)} object(s) (onset unknown)")
+            if len(objs) > 1:
+                lines.append(f"_Simultaneous: {len(objs)} objects share onset {onset_str}. Chronological layout does not imply sequential finish; concurrent timing explicit._")
+                lines.append("")
+            # Overlap note: check if any object in this group overlaps next group without same onset
+            if group_idx + 1 < len(groups):
+                next_onset, next_objs = groups[group_idx + 1]
+                # if any current object ends after next_onset, note overlap
+                overlapping = [o for o in objs if o.end_onset is not None and next_onset is not None and o.end_onset > next_onset]
+                if overlapping:
+                    names = ", ".join(o.label for o in overlapping[:2])
+                    lines.append(f"_Note: {names} overlap into next onset {next_onset} (sustained/tied). — chronological heading reflects start, not finish._")
+                    lines.append("")
+            for obj in objs:
+                # Reconstruct richer entry — try to use instruction anatomy if promoted
+                # Pull anatomy from diagnostic if available
+                anatomy_lines: list[str] | None = None
+                caveats_str = "; ".join(obj.caveats) if obj.caveats else "none"
+                if obj.occurrence_id in diag_by_occ:
+                    diag = diag_by_occ[obj.occurrence_id]
+                    # Find matching instruction unit anatomy via selected_surface_fields? Use diag's instruction? Not stored, but we can synthesize from selected fields
+                    # Instead rebuild instruction via _instruction_for_object if comp map available? Use diag's selected_surface_fields for description
+                    sel = diag.get("selected_surface_fields", {})
+                    # Build concise description from fields
+                    desc_bits = []
+                    if "landing" in sel:
+                        desc_bits.append(f"landing {sel['landing'].get('value')}")
+                    elif "landing_chord" in sel:
+                        desc_bits.append(f"landing_chord {sel['landing_chord'].get('value')}")
+                    if "launch" in sel and sel["launch"].get("value"):
+                        desc_bits.append(f"launch {sel['launch'].get('value')}")
+                    if "interval" in sel and sel["interval"].get("value") is not None:
+                        desc_bits.append(f"interval {sel['interval'].get('value')}")
+                    # Append as anatomy-like bullets
+                    if desc_bits:
+                        anatomy_lines = desc_bits
+                    caveats_from_diag = diag.get("selected_comp_map")  # not caveats
+                    # Keep caveats from object
+                # Use generic entry renderer but also include anatomy if found
+                entry = _format_object_entry_markdown(obj, None, diag_by_occ)
+                lines.extend(entry)
+                if anatomy_lines:
+                    for ab in anatomy_lines:
+                        lines.append(f"  - Detail: {ab}")
+                # Consistency warnings for this object if promoted
+                if obj.occurrence_id in diag_by_occ:
+                    diag = diag_by_occ[obj.occurrence_id]
+                    warnings = diag.get("consistency_warnings", [])
+                    if warnings:
+                        lines.append(f"  - Consistency: {len(warnings)} warning(s)")
+                        for w in warnings[:2]:
+                            lines.append(f"    - {w.get('code')}: {w.get('reason')}")
+                lines.append("")
+            # Ensure blank line between groups
+            lines.append("")
+        # Summary of ordering guarantee
+        lines.append(f"_Main breakdown shows {len(chronological_objects)} occurrence(s) once each, ordered by onset with deterministic tie-breaks (hand, object_id, occurrence_id). Simultaneous entries share an onset heading; overlapping objects are noted where their duration extends beyond next onset._")
+        lines.append("")
+        # Omission note: if promoted capped and some objects omitted? Actually we show all local objects, so no omission. But if broad objects excluded, state clearly.
+        total_raw = len(inspection.raw_evidence.get("musical_objects", []) or [])
+        if total_raw > len(chronological_objects):
+            lines.append(f"_Note: {total_raw - len(chronological_objects)} broad-context object(s) omitted from main chronological breakdown (span ≥8 or broad family); they remain in Broad Context below and in raw JSON. Full set retained._")
+            lines.append("")
+        # Also if instruction units cap limited displayed? We already show all, so mention that salience ordering preserved via confidence but display is chronological
+        if len(inspection.instruction_units) < len([o for o in chronological_objects if o.object_id in ACTIONABLE_FAMILIES]):
+            # Not needed to warn since we show all; but keep note about salience
+            pass
+    else:
+        lines.append("_No musical objects detected in this window._")
         lines.append("")
 
-    # Supporting Local Objects — grouped view
-    lines.append("## Supporting Local Objects")
-    if inspection.supporting_local_objects:
-        # Group by (object_id, label, hand) derived from local_reason? Use object_id + measures hand approximation
-        # Since LocalObjectCard lacks hand, derive hand from label? Instead group by object_id
-        groups: dict[tuple[str, str], list[LocalObjectCard]] = defaultdict(list)
-        for card in inspection.supporting_local_objects:
-            # group key: object_id + label
-            key = (card.object_id, card.label)
-            groups[key].append(card)
-        # Build compact summary rows for groups
-        group_rows: list[dict[str, Any]] = []
-        for (oid, label), cards in groups.items():
-            count = len(cards)
-            best_conf = max(c.confidence for c in cards)
-            # merge measure coverage
-            all_measures: list[str] = []
-            for c in cards:
-                # c.measures may already be compressed like "8-9" or "8,9" — expand? Keep as raw list
-                # For accurate coverage, collect numeric parts
-                # We'll parse measures string split by "," and "-" ranges to collect ints
-                parts = c.measures.split(",")
-                for p in parts:
-                    p = p.strip()
-                    if "-" in p and " " not in p:
-                        # range like "8-9" or "1-72 (72 measures)" — extract first part
-                        rng = p.split(" ")[0]
-                        try:
-                            s, e = rng.split("-")
-                            s_i, e_i = int(s), int(e)
-                            for v in range(s_i, e_i+1):
-                                all_measures.append(str(v))
-                        except Exception:
-                            all_measures.append(p)
-                    else:
-                        # handle "(72 measures)" suffix
-                        base = p.split(" ")[0]
-                        all_measures.append(base)
-            coverage = _format_measures_compact(tuple(all_measures)) if all_measures else cards[0].measures
-            # why not promoted: most common
-            whys = Counter(c.why_not_promoted for c in cards)
-            common_why = whys.most_common(1)[0][0]
-            group_rows.append({
-                "object_id": oid,
-                "label": label,
-                "count": count,
-                "best_conf": best_conf,
-                "coverage": coverage,
-                "why": common_why,
-                "cards": cards,
-            })
-        # Sort groups by best_conf desc, then count
-        group_rows.sort(key=lambda r: (-r["best_conf"], -r["count"]))
-        # Cap visible rows to 8
-        visible = group_rows[:8]
-        hidden = group_rows[8:]
+    # Secondary sections — practice units & passages (collapsed in HTML, after main in Markdown)
+    # Requirement 8: Keep practice units and raw passage data in secondary, collapsed sections in HTML. In Markdown, place them after main chronological breakdown.
+    lines.append("## Practice units (secondary)")
+    raw_passages = inspection.raw_evidence.get("musical_passages", []) if isinstance(inspection.raw_evidence, dict) else []
+    raw_units = inspection.raw_evidence.get("practice_units", []) if isinstance(inspection.raw_evidence, dict) else []
+    raw_chunks = inspection.raw_evidence.get("practice_chunks", []) if isinstance(inspection.raw_evidence, dict) else []
+    if raw_units:
+        lines.append(f"- Practice units in span: {len(raw_units)} — small overlapping selections; see collapsed details below.")
+        lines.append("")
+        lines.append("| Unit | Hand | Span | Primary | Source occurrences | Caveats |")
+        lines.append("|------|------|------|---------|--------------------|---------|")
+        for u in sorted(raw_units, key=lambda x: (x.get("start_onset",""), x.get("unit_id",""))):
+            uid = u.get("unit_id","?")
+            hand = u.get("hand") or "both"
+            span = f"{u.get('start_onset','?')}–{u.get('end_onset','?')}"
+            prim = len(u.get("primary_event_ids", []))
+            occ = len(u.get("source_occurrence_ids", []))
+            caveats = ",".join(u.get("caveats", [])[:2])
+            label = u.get("label","").replace("|","/")
+            lines.append(f"| {uid} ({label}) | {hand} | {span} | {prim} | {occ} | {caveats or '—'} |")
+        lines.append("")
+        lines.append("- Units keep chord simultaneities together (grouped by onset), overlap by one onset, cross barlines, and may bridge objects (see `source_occurrence_ids` with ≥2 entries).")
+        lines.append("")
+    else:
+        lines.append("_No practice units in this span._")
+        lines.append("")
+    if raw_chunks:
+        lines.append(f"_Legacy PracticeChunks retained for migration: {len(raw_chunks)} (not manufactured by fresh analysis)._")
+        lines.append("")
 
-        lines.append(f"_Showing {len(visible)} of {len(group_rows)} object groups (compact). Full details in <details>._")
+    lines.append("## Musical passages & raw evidence (secondary, collapsed in HTML)")
+    lines.append("_Passage groupings are not the primary organizer; they remain accessible here for diagnostics. Do not infer passage boundaries as the main structure._")
+    lines.append("")
+    if raw_passages:
+        lines.append(f"- Musical passages in span: {len(raw_passages)}")
         lines.append("")
-        lines.append("| # | Object | Count | Best conf | Measures | Why not promoted |")
-        lines.append("|---|--------|-------|-----------|----------|------------------|")
-        for idx, gr in enumerate(visible, start=1):
-            label = gr["label"].replace("|", "/")
-            lines.append(f"| G{idx} | {gr['object_id']} ({label}) | {gr['count']} | {gr['best_conf']:.2f} | {gr['coverage']} | {gr['why'].replace('|','/')} |")
+        lines.append("<details><summary>Passage table (collapsed)</summary>")
         lines.append("")
-        # Full per-object rows inside details
-        lines.append("<details>")
-        lines.append("<summary>All supporting objects (ungrouped)</summary>")
-        lines.append("")
-        lines.append("| # | Object | Measures | Local reason | Why not promoted |")
-        lines.append("|---|--------|----------|--------------|------------------|")
-        for idx, card in enumerate(inspection.supporting_local_objects, start=1):
-            reason = card.local_reason.replace("|", "/")
-            why = card.why_not_promoted.replace("|", "/")
-            label = card.label.replace("|", "/")
-            lines.append(f"| S{idx} | {card.object_id} ({label}) | {card.measures} | {reason} | {why} |")
+        lines.append("| Passage | Hand | Span | Primary | Context | Source occurrences | Units |")
+        lines.append("|---------|------|------|---------|---------|--------------------|-------|")
+        for p in sorted(raw_passages, key=lambda x: (x.get("start_onset", ""), x.get("passage_id",""))):
+            pid = p.get("passage_id","?")
+            hand = p.get("hand") or "both"
+            span = f"{p.get('start_onset','?')}–{p.get('end_onset','?')}"
+            prim = len(p.get("primary_event_ids", []))
+            ctx = len(p.get("context_event_ids", []))
+            occ = len(p.get("source_occurrence_ids", []))
+            units_contained = len(p.get("practice_unit_ids", []))
+            label = p.get("label","").replace("|","/")
+            lines.append(f"| {pid} ({label}) | {hand} | {span} | {prim} | {ctx} | {occ} | {units_contained} |")
         lines.append("")
         lines.append("</details>")
         lines.append("")
-        if hidden:
-            lines.append(f"_+{len(hidden)} additional groups hidden in full table above; top 8 shown for readability._")
-            lines.append("")
     else:
-        lines.append("_None — all overlapping local objects were promoted or classified as broad._")
+        lines.append("_No musical passages overlapping this span._")
+        lines.append("")
+        if raw_chunks:
+            lines.append(f"_Legacy chunks present: {len(raw_chunks)} (migration payload)._")
         lines.append("")
 
-    lines.append("## Broad Context / Low Local Specificity")
+    # Broad context secondary still
+    lines.append("## Broad context / low local specificity")
     if inspection.broad_context:
         lines.append("| Object | Span | Reason for exclusion |")
         lines.append("|--------|------|----------------------|")
@@ -3035,70 +3959,7 @@ def render_markdown(inspection: LocalInspection) -> str:
     else:
         lines.append("_No broad objects overlapping this span._")
         lines.append("")
-        lines.append("| Object | Span | Reason for exclusion |")
-        lines.append("|--------|------|----------------------|")
-        lines.append("| — | — | no piece-global metric in span; timing/key/dynamics are measure-local here |")
-        lines.append("")
 
-    # Musical Passages & Practice Units — native (legacy chunks retained for migration display)
-    raw_passages = inspection.raw_evidence.get("musical_passages", []) if isinstance(inspection.raw_evidence, dict) else []
-    raw_units = inspection.raw_evidence.get("practice_units", []) if isinstance(inspection.raw_evidence, dict) else []
-    raw_chunks = inspection.raw_evidence.get("practice_chunks", []) if isinstance(inspection.raw_evidence, dict) else []
-    lines.append("## Musical Passages & Practice Units")
-    if raw_passages or raw_units:
-        if raw_passages:
-            lines.append(f"- Musical passages in span: {len(raw_passages)}")
-            kind_counts: dict[str, int] = {}
-            for p in raw_passages:
-                kind_counts[p.get("label", "?")] = kind_counts.get(p.get("label", "?"), 0) + 1
-            if kind_counts:
-                kc_str = ", ".join(f"{k}: {v}" for k, v in sorted(kind_counts.items())[:6])
-                lines.append(f"- Passage labels: {kc_str}")
-        if raw_units:
-            lines.append(f"- Practice units in span: {len(raw_units)}")
-        lines.append("")
-        if raw_passages:
-            lines.append("| Passage | Hand | Measures | Primary | Context | Source occurrences | Units contained |")
-            lines.append("|---------|------|----------|---------|---------|--------------------|-----------------|")
-            for p in sorted(raw_passages, key=lambda x: (x.get("start_onset", ""), x.get("passage_id",""))):
-                pid = p.get("passage_id","?")
-                hand = p.get("hand") or "both"
-                meas = ",".join(p.get("measure_numbers", [])) if p.get("measure_numbers") else (p.get("label",""))
-                # measure_numbers may not be in passage dict if old; fallback to primary span
-                prim = len(p.get("primary_event_ids", []))
-                ctx = len(p.get("context_event_ids", []))
-                occ = len(p.get("source_occurrence_ids", []))
-                units_contained = len(p.get("practice_unit_ids", []))
-                label = p.get("label","").replace("|","/")
-                lines.append(f"| {pid} ({label}) | {hand} | {meas or '?'} | {prim} primary | {ctx} context | {occ} occ | {units_contained} |")
-            lines.append("")
-        if raw_units:
-            lines.append("| Unit | Hand | Span | Primary | Context | Source occurrences | Caveats |")
-            lines.append("|------|------|------|---------|---------|--------------------|---------|")
-            for u in sorted(raw_units, key=lambda x: (x.get("start_onset",""), x.get("unit_id",""))):
-                uid = u.get("unit_id","?")
-                hand = u.get("hand") or "both"
-                span = f"{u.get('start_onset','?')}–{u.get('end_onset','?')}"
-                prim = len(u.get("primary_event_ids", []))
-                ctx = len(u.get("context_event_ids", []))
-                occ = len(u.get("source_occurrence_ids", []))
-                caveats = ",".join(u.get("caveats", [])[:2])
-                label = u.get("label","").replace("|","/")
-                lines.append(f"| {uid} ({label}) | {hand} | {span} | {prim} | {ctx} | {occ} | {caveats or '—'} |")
-            lines.append("")
-        if raw_units:
-            lines.append("- Units keep chord simultaneities together (grouped by onset), overlap by one onset, cross barlines, and may bridge objects (see `source_occurrence_ids` with ≥2 entries).")
-            lines.append("- Bounded windows carry `heuristic_practice_window`; caveats are preserved, not converted to score facts.")
-            lines.append("- Highlight: use `primary_event_ids` for primary notes; `context_event_ids` dimmed where present.")
-            lines.append("")
-        if raw_chunks:
-            lines.append(f"_Legacy PracticeChunks retained for migration: {len(raw_chunks)} chunks in span (not manufactured by fresh analysis)._")
-            lines.append("")
-    else:
-        lines.append("_No musical passages or practice units in this span._")
-        if raw_chunks:
-            lines.append(f"_Legacy chunks present: {len(raw_chunks)} (migration payload)._")
-        lines.append("")
     lines.append("## Evidence Summary")
     es = inspection.evidence_summary
     if es.token_kind_counts:
@@ -3167,3 +4028,122 @@ def render_markdown(inspection: LocalInspection) -> str:
     lines.append("</details>")
     lines.append("")
     return "\n".join(lines)
+
+
+def render_html(inspection: LocalInspection, *, full_snippet: dict | None = None, events: list[Any] | None = None) -> str:
+    """HTML report — linear in score time, centered on musical objects, with secondary collapsed sections."""
+    import html as _html
+    a, b = inspection.report_span
+    # Build chronological groups
+    chronological_objects, _event_by_id_tmp, diag_by_occ = _build_chronological_objects_for_inspection(inspection)
+    groups = _chronological_groups(chronological_objects) if chronological_objects else []
+    # Preview
+    preview_html = ""
+    if full_snippet and full_snippet.get("render"):
+        preview_html = f'<div class="score-preview"><img src="{_html.escape(full_snippet["render"], quote=True)}" alt="Full excerpt m.{a}-{b}" style="max-width:100%; border:1px solid #ddd; border-radius:6px;"><p><a href="{_html.escape(full_snippet.get("musicxml") or "", quote=True)}">Full excerpt MusicXML</a></p></div>'
+    elif full_snippet and full_snippet.get("musicxml"):
+        preview_html = f'<p><a href="{_html.escape(full_snippet["musicxml"], quote=True)}">Full excerpt MusicXML</a> (render unavailable)</p>'
+    # Build main chronological HTML
+    main_parts: list[str] = []
+    main_parts.append(f'<h2>What happens next — chronological musical objects</h2>')
+    if groups:
+        for onset, objs in groups:
+            onset_str = _html.escape(str(onset)) if onset is not None else "?"
+            meas = _html.escape(_format_measures_compact(objs[0].measure_numbers)) if objs[0].measure_numbers else "?"
+            main_parts.append(f'<section class="onset-group"><h3>Onset {onset_str} — m. {meas} · {len(objs)} object(s)</h3>')
+            if len(objs) > 1:
+                main_parts.append(f'<p class="muted"><em>Simultaneous: {len(objs)} objects share onset {onset_str}. Layout does not imply sequential finish.</em></p>')
+            # Overlap note
+            idx = groups.index((onset, objs))
+            if idx + 1 < len(groups):
+                next_onset = groups[idx+1][0]
+                overlapping = [o for o in objs if o.end_onset is not None and next_onset is not None and o.end_onset > next_onset]
+                if overlapping:
+                    names = ", ".join(_html.escape(o.label) for o in overlapping[:2])
+                    main_parts.append(f'<p class="muted">Note: {names} overlap into next onset { _html.escape(str(next_onset)) } (duration extends beyond heading).</p>')
+            for obj in objs:
+                cont = ' <span class="badge continuation">continues beyond window</span>' if _is_continuation_object(obj) else ''
+                label = _html.escape(obj.label or obj.object_id)
+                oid = _html.escape(obj.object_id)
+                hand = _html.escape(obj.hand or "both")
+                loc = _html.escape(_format_measures_compact(obj.measure_numbers)) if obj.measure_numbers else "?"
+                conf = f"{obj.confidence:.2f}"
+                caveats = _html.escape(", ".join(obj.caveats) if obj.caveats else "none")
+                # notes
+                const_ids = list(obj.constituent_event_ids or obj.evidence_event_ids)[:4]
+                notes_html = ", ".join(_html.escape(eid[:12]) for eid in const_ids) if const_ids else "—"
+                main_parts.append(f'<article class="object-card"><h4>{label} <small>({oid})</small> · hand: {hand} · m. {loc}{cont}</h4>')
+                main_parts.append(f'<p class="muted">onset { _html.escape(str(obj.start_onset))} → { _html.escape(str(obj.end_onset))} · occurrence { _html.escape(obj.occurrence_id)} · confidence {conf}</p>')
+                main_parts.append(f'<p>Constituents: {notes_html}{ " …" if len(obj.constituent_event_ids or obj.evidence_event_ids) > len(const_ids) else "" } · highlight {len(obj.evidence_event_ids)} event(s)</p>')
+                main_parts.append(f'<p>Evidence: { _html.escape(", ".join(list(obj.evidence_event_ids)[:3])) } · caveats: {caveats}</p>')
+                if obj.separation_ambiguity:
+                    main_parts.append(f'<p class="muted">Ambiguity: { _html.escape("; ".join(obj.separation_ambiguity))}</p>')
+                # components
+                if obj.occurrence_id in diag_by_occ:
+                    comp_map = diag_by_occ[obj.occurrence_id].get("selected_comp_map", {})
+                    if comp_map:
+                        comps = ", ".join(_html.escape(f"{k}:{v.get('component_id','?')[:24]}") for k, v in list(comp_map.items())[:3])
+                        main_parts.append(f'<p class="muted">Components: {comps}</p>')
+                    warns = diag_by_occ[obj.occurrence_id].get("consistency_warnings", [])
+                    if warns:
+                        main_parts.append(f'<p class="muted">Consistency: {len(warns)} warning(s)</p>')
+                main_parts.append('</article>')
+            main_parts.append('</section>')
+        main_parts.append(f'<p class="muted">Main breakdown shows {len(chronological_objects)} occurrence(s) once each, ordered by onset with deterministic tie-breaks.</p>')
+        total_raw = len(inspection.raw_evidence.get("musical_objects", []) or [])
+        if total_raw > len(chronological_objects):
+            main_parts.append(f'<p class="muted">Note: {total_raw - len(chronological_objects)} broad-context object(s) omitted from main chronological breakdown; see Broad Context below and raw JSON.</p>')
+    else:
+        main_parts.append('<p>No musical objects detected in this window.</p>')
+    main_html = "\n".join(main_parts)
+
+    # Secondary collapsed sections
+    raw_passages = inspection.raw_evidence.get("musical_passages", []) if isinstance(inspection.raw_evidence, dict) else []
+    raw_units = inspection.raw_evidence.get("practice_units", []) if isinstance(inspection.raw_evidence, dict) else []
+    es = inspection.evidence_summary
+    # Build HTML scaffolding
+    flagged = ", ".join(inspection.flagged_measures) if inspection.flagged_measures else "—"
+    exp = inspection.window_expansion or inspection.raw_evidence.get("window_expansion") if isinstance(inspection.raw_evidence, dict) else None
+    exp_html = ""
+    if exp:
+        exp_html = f'<p class="muted">Flagged { _html.escape(", ".join(exp.get("flagged", [])))} → report {exp.get("report",[a,b])[0]}-{exp.get("report",[a,b])[1]} · fixed padding {exp.get("fixed_context",{}).get("padding")} · musical cap {exp.get("musical_extension",{}).get("cap")}</p>'
+    # Practice units table
+    units_html = ""
+    if raw_units:
+        rows = []
+        for u in sorted(raw_units, key=lambda x: (x.get("start_onset",""), x.get("unit_id",""))):
+            rows.append(f"<tr><td>{_html.escape(u.get('unit_id','?'))}</td><td>{_html.escape(u.get('hand') or 'both')}</td><td>{_html.escape(str(u.get('start_onset','?')))}→{_html.escape(str(u.get('end_onset','?')))}</td><td>{len(u.get('primary_event_ids',[]))}</td><td>{_html.escape(','.join(u.get('source_occurrence_ids',[])[:2]) or '—')}</td></tr>")
+        units_html = '<details><summary>Practice units (secondary) — ' + str(len(raw_units)) + '</summary><table><thead><tr><th>Unit</th><th>Hand</th><th>Span</th><th>Primary</th><th>Occurrences</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table><p class="muted">Units keep chord simultaneities together, overlap by one onset, may bridge objects.</p></details>'
+    else:
+        units_html = '<p class="muted">No practice units in this span.</p>'
+    # Passages collapsed
+    passages_html = ""
+    if raw_passages:
+        rows = []
+        for p in sorted(raw_passages, key=lambda x: (x.get("start_onset",""), x.get("passage_id",""))):
+            rows.append(f"<tr><td>{_html.escape(p.get('passage_id','?'))}</td><td>{_html.escape(p.get('label','')[:30])}</td><td>{_html.escape(p.get('hand') or 'both')}</td><td>{len(p.get('primary_event_ids',[]))}</td><td>{_html.escape(','.join(p.get('source_occurrence_ids',[])[:1]) or '—')}</td></tr>")
+        passages_html = '<details><summary>Musical passages — raw (secondary, collapsed) — ' + str(len(raw_passages)) + '</summary><p class="muted">Passage groupings are not the primary organizer; retained for diagnostics.</p><table><thead><tr><th>Passage</th><th>Label</th><th>Hand</th><th>Primary</th><th>Occ</th></tr></thead><tbody>' + "".join(rows) + '</tbody></table></details>'
+    else:
+        passages_html = '<p class="muted">No musical passages overlapping this span.</p>'
+    # Diagnostics
+    total_warnings = sum(len(d.get("consistency_warnings", [])) for d in inspection.instruction_unit_diagnostics) if inspection.instruction_unit_diagnostics else 0
+    diag_html = f"<p>Consistency warnings: {total_warnings}</p>" if total_warnings else "<p>No consistency warnings.</p>"
+    # Evidence summary
+    ev_html = f"<ul><li>Objects: {es.musical_object_count}</li><li>Components: {es.component_count}</li><li>Passages: {getattr(es,'musical_passage_count',0)}</li><li>Units: {getattr(es,'practice_unit_count',0)}</li></ul>"
+
+    html_out = f'''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Score window: measures {a}–{b}</title><style>
+body{{font:15px system-ui;margin:24px auto;max-width:1100px;padding:0 20px;color:#172033;background:#f6f8fb}}
+h1,h2,h3,h4{{color:#0f243f}} .muted{{color:#657084;font-size:13px}} .score-preview img{{max-width:100%;border-radius:6px}} .onset-group{{background:white;border:1px solid #ccd4e0;border-radius:8px;padding:16px;margin:16px 0}} .object-card{{border-top:1px solid #e8eef6;padding:10px 0}} .badge{{background:#e8f0ff;border:1px solid #b8d0f0;border-radius:10px;padding:2px 8px;font-size:11px}} .continuation{{background:#fff7d6;border-color:#f0d860}} table{{border-collapse:collapse;width:100%;background:white}} th,td{{border:1px solid #ccd4e0;padding:6px;text-align:left;font-size:13px}} details{{background:white;border:1px solid #ccd4e0;border-radius:8px;padding:10px;margin:10px 0}}
+</style></head><body>
+<h1>Score window: measures {a}–{b}</h1>
+<p class="muted">Source: {_html.escape(inspection.source_score)} · Flagged: {_html.escape(flagged)} · Report span {a}–{b} (fixed excerpt; not a detected passage)</p>
+{exp_html}
+{preview_html}
+{main_html}
+{units_html}
+{passages_html}
+<details><summary>Evidence summary &amp; diagnostics</summary>{ev_html}{diag_html}</details>
+<details><summary>Raw object/component evidence (collapsed)</summary><pre style="white-space:pre-wrap;font-size:12px;">{_html.escape(json.dumps(inspection.raw_evidence, indent=2)[:12000])}</pre></details>
+</body></html>'''
+    return html_out

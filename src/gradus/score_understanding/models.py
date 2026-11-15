@@ -84,12 +84,12 @@ GESTURE_KINDS = (
 )
 
 # ---------------------------------------------------------------------------
-# Expanded musical object catalog — 56 stable IDs (54 as catalog.md + 2 for octave/multi-voice textures)
-# (catalog.md contains 54 headings; plan states 53 but file shows 54; extended with octave_doubled_melody, single_hand_multi_voice_texture)
+# Stable object catalog, including a neutral line and historical shape IDs.
 # ---------------------------------------------------------------------------
 
 CATALOG_OBJECT_IDS: tuple[str, ...] = (
-    # Melodic (9)
+    # Melodic (neutral line plus retained shape-specific compatibility IDs)
+    "melodic_line",
     "ascending_scalar_run",
     "descending_scalar_run",
     "stepwise_melody",
@@ -108,6 +108,7 @@ CATALOG_OBJECT_IDS: tuple[str, ...] = (
     "arpeggiated_accompaniment",
     "left_hand_stride_like_motion",
     "pedal_point_accompaniment",
+    "sustained_tone",
     "tremolo_accompaniment",
     # Texture / Layer (10)
     "melody_with_accompaniment",
@@ -154,6 +155,7 @@ CATALOG_OBJECT_IDS: tuple[str, ...] = (
 )
 
 OBJECT_LABELS: dict[str, str] = {
+    "melodic_line": "Melodic line",
     "ascending_scalar_run": "Ascending scalar run",
     "descending_scalar_run": "Descending scalar run",
     "stepwise_melody": "Stepwise melody",
@@ -171,6 +173,7 @@ OBJECT_LABELS: dict[str, str] = {
     "arpeggiated_accompaniment": "Arpeggiated accompaniment",
     "left_hand_stride_like_motion": "Left-hand stride-like motion",
     "pedal_point_accompaniment": "Pedal-point accompaniment",
+    "sustained_tone": "Sustained tone (function unresolved)",
     "tremolo_accompaniment": "Tremolo accompaniment",
     "melody_with_accompaniment": "Melody with accompaniment",
     "two_voice_counterpoint": "Two-voice counterpoint",
@@ -216,6 +219,7 @@ OBJECT_LABELS: dict[str, str] = {
 OBJECT_CATEGORY: dict[str, str] = {}
 # Musical parts — identifiable streams with exact constituent notes.
 _PART_IDS = (
+    "melodic_line",
     "ascending_scalar_run",
     "descending_scalar_run",
     "stepwise_melody",
@@ -300,6 +304,7 @@ for _oid in _EXPRESSIVE_IDS:
     OBJECT_CATEGORY[_oid] = "expressive"
 for _oid in _DEPRECATED_PHYSICAL_IDS:
     OBJECT_CATEGORY[_oid] = "deprecated_physical"
+OBJECT_CATEGORY['sustained_tone'] = 'rhythmic_trait'
 # Fallback for any remaining catalog ids (should be none, but keep safe)
 for _oid in CATALOG_OBJECT_IDS:
     if _oid not in OBJECT_CATEGORY:
@@ -307,6 +312,7 @@ for _oid in CATALOG_OBJECT_IDS:
 
 # Related difficulty dimensions (front_facing IDs, not redefined)
 OBJECT_DIMENSIONS: dict[str, tuple[str, ...]] = {
+    "melodic_line": ("notation_reading", "expression_sound_control"),
     "ascending_scalar_run": ("finger_dexterity", "hand_movement_position"),
     "descending_scalar_run": ("finger_dexterity", "hand_movement_position"),
     "stepwise_melody": ("finger_dexterity", "expression_sound_control"),
@@ -324,6 +330,7 @@ OBJECT_DIMENSIONS: dict[str, tuple[str, ...]] = {
     "arpeggiated_accompaniment": ("hand_movement_position", "finger_dexterity"),
     "left_hand_stride_like_motion": ("hand_movement_position", "rhythm_timing"),
     "pedal_point_accompaniment": ("hand_movement_position", "layers_coordination", "expression_sound_control"),
+    "sustained_tone": ("layers_coordination", "expression_sound_control"),
     "tremolo_accompaniment": ("finger_dexterity", "hand_movement_position", "expression_sound_control"),
     "melody_with_accompaniment": ("layers_coordination", "expression_sound_control"),
     "two_voice_counterpoint": ("layers_coordination", "notation_reading"),
@@ -1132,6 +1139,9 @@ class MusicalPassage:
     caveats: tuple[str, ...] = ()
     # Deprecated legacy provenance — migration boundary only
     source_chunk_ids: tuple[str, ...] = ()
+    grouping_basis: str | None = None
+    grouping_evidence: dict[str, Any] = field(default_factory=dict)
+
 
     def __post_init__(self) -> None:
         if not self.passage_id or not self.primary_event_ids:

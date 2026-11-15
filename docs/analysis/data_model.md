@@ -70,3 +70,18 @@ validation failures.
   ad hoc inside every extractor.
 - Hand labels should be stored separately from staff labels and should support
   confidence levels.
+
+
+## Source grouping provenance (2026-11-03)
+
+WrittenNoteIR retains primary/secondary beam declarations and source visibility.
+A selected ScoreIR retains `grouping_written_notes` as separate full written
+context for pairing source markings and beams. This context does not add logical
+attacks, rests or events to the selected interval. Runtime grouping reads it
+without mutating source note records.
+
+MusicalPassage can record `grouping_basis` and `grouping_evidence`: source kind,
+original endpoints/timing, clipping state and overlapping occurrence references.
+Its primary IDs still reference only selected events. Source parents and their
+practice selections are produced by `score_understanding/source_groups.py`;
+review presentation derives hierarchy through exact membership containment.

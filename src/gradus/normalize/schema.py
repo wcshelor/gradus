@@ -86,6 +86,8 @@ class WrittenNoteIR:
     slur_continuation: bool = False
     phrase_start_numbers: tuple[str, ...] = ()
     phrase_stop_numbers: tuple[str, ...] = ()
+    beams: tuple[tuple[str, str], ...] = ()
+    print_object: bool = True
 
 
 @dataclass(slots=True)
@@ -188,3 +190,9 @@ class ScoreIR:
     clefs: list[ClefIR] = field(default_factory=list)
     onset_groups: list[OnsetGroupIR] = field(default_factory=list)
     diagnostics: list[DiagnosticIR] = field(default_factory=list)
+    # Minimal provenance for isolated notation: selected piano-like part id from source MusicXML.
+    # None for legacy scores prior to adding provenance.
+    selected_part_id: str | None = None
+    selected_part_name: str | None = None
+    # Full written marking/beam context only; never additional selected attacks.
+    grouping_written_notes: list[WrittenNoteIR] = field(default_factory=list)

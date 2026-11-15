@@ -107,32 +107,85 @@ def pitch_sequence_for_stream(stream_events: list[ScoreEvent]) -> list[tuple[Fra
 
 
 def melodic_candidates(events):
-    """Yield register-ranked candidate lines, never a confirmed melody role.
+    """Candidate lines with explicit doubling and conservative inner continuity.
 
-    Preserve pure octave doublings together. In other chords retain each rank
-    as an alternative line; rank changes/absent ranks are ambiguous and missing
-    ranks break continuity. No fingering or cross-staff reassignment is inferred.
+    An added chord tone must not turn an octave partner into an inner line by
+    changing its rank. Written streams remain alternatives, not principal roles.
     """
     for key, stream in build_streams(events).items():
         ordered = ordered_events_for_stream(stream)
-        pure_octaves = all(len(group) > 1 and len({e.pitch_midi % 12 for e in group}) == 1
-                           for _, group in ordered)
-        lanes = 1 if pure_octaves else max(len(group) for _, group in ordered)
-        ambiguity = ("register_rank_candidate_role_unresolved",) if lanes > 1 else ("musical_role_unresolved",)
-        for lane in range(lanes):
-            sequence = []
-            for _, group in ordered:
-                descending = tuple(sorted(group, key=lambda e: (-e.pitch_midi, e.event_id)))
-                chosen = descending if pure_octaves else descending[lane:lane + 1]
-                if not chosen:
-                    if sequence:
-                        yield key, lane, sequence, ambiguity
-                    sequence = []
+        primary = []
+        remaining_groups = []
+        for _, group in ordered:
+            descending = tuple(sorted(group, key=lambda e: (-e.pitch_midi, e.event_id)))
+            top = descending[0]
+            partners = tuple(e for e in descending[1:] if top.pitch_midi-e.pitch_midi == 12)
+            chosen = (top, *partners)
+            remaining = tuple(e for e in descending if e not in chosen)
+            primary.append((chosen, remaining))
+            remaining_groups.append((remaining, descending))
+        yield key, 0, primary, ("upper_candidate_role_unresolved",)
+        lanes = max((len(group) for group, _ in remaining_groups), default=0)
+        sequences = [[] for _ in range(lanes)]
+        previous = [None] * lanes
+        for available, context in remaining_groups:
+            available = list(available)
+            # Existing lines get their nearest continuation before new lines
+            # start. Missing attacks end a candidate; no events are invented.
+            for lane in range(lanes):
+                chosen = min(available, key=lambda e: (
+                    abs(e.pitch_midi-previous[lane]) if previous[lane] is not None else -e.pitch_midi,
+                    -e.pitch_midi, e.event_id), default=None)
+                if chosen is not None and previous[lane] is not None and abs(chosen.pitch_midi-previous[lane]) > 7:
+                    chosen = None
+                if chosen is None:
+                    if sequences[lane]:
+                        yield key, lane+1, sequences[lane], ("inner_continuity_candidate_role_unresolved",)
+                    sequences[lane] = []
+                    previous[lane] = None
                     continue
-                context = tuple(e for e in group if e not in chosen)
-                sequence.append((chosen, context))
+                available.remove(chosen)
+                previous[lane] = chosen.pitch_midi
+                sequences[lane].append(((chosen,), tuple(e for e in context if e != chosen)))
+        for lane, sequence in enumerate(sequences):
             if sequence:
-                yield key, lane, sequence, ambiguity
+                yield key, lane+1, sequence, ("inner_continuity_candidate_role_unresolved",)
+
+
+def main_melody_streams(events):
+    """Add a conservative upper-line bridge across changing written labels.
+
+    This is an inference view only: source staff, voice and event IDs are never
+    changed. Large register jumps, long gaps and lower-only attacks under a
+    sustaining upper note do not establish a bridge. Original streams remain
+    available for counterpoint and for the existing register competition.
+    """
+    streams = build_streams(events)
+    by_staff = defaultdict(list)
+    for event in events:
+        if event.hand == "right" and not event.is_rest and not event.is_grace and event.pitch_midi is not None:
+            by_staff[(event.hand, event.staff)].append(event)
+    for (hand, staff), notes in by_staff.items():
+        ordered = ordered_events_for_stream(notes)
+        sequence = []
+        runs = []
+        previous = None
+        for onset, group in ordered:
+            top = max(group, key=lambda e: (e.pitch_midi, e.event_id))
+            if previous is not None and previous.end > onset and top.voice != previous.voice and top.pitch_midi < previous.pitch_midi:
+                continue
+            if previous is not None and (onset-previous.end > 1 or abs(top.pitch_midi-previous.pitch_midi) > 5):
+                runs.append(sequence)
+                sequence = []
+            sequence.append((top, group))
+            previous = top
+        runs.append(sequence)
+        for index, run in enumerate(runs):
+            if len(run) >= 4 and len({top.voice for top, _ in run}) > 1:
+                # Virtual candidate keys are inference metadata, never written
+                # voice labels. Separate keys preserve earlier coherent groups.
+                streams[(hand, staff, ('upper_bridge', index))] = [event for _, group in run for event in group]
+    return streams
 
 
 def split_candidate(sequence, key, events, spans):

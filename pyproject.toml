@@ -20,6 +20,9 @@ dev = [
   "pandas>=2.0",
   "matplotlib>=3.8",
 ]
+notation = [
+  "verovio>=6.0,<7.0",
+]
 
 [project.scripts]
 gradus = "gradus.cli.main:main"

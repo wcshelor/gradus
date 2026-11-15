@@ -65,50 +65,25 @@ def derive_all(events: list[ScoreEvent]) -> list[DerivedToken]:
     return retyped
 
 
-def _melodic_intervals(events: list[ScoreEvent]) -> list[DerivedToken]:
-    """Per-hand melodic intervals between successive onsets."""
-    tokens: list[DerivedToken] = []
-    for hand in ("right", "left", None):
-        seq = sorted(_events_by_hand(events, hand if hand in ("right", "left") else None), key=lambda e: (e.onset, e.pitch_midi or 0))
-        # Group by onset: pick median pitch per onset for monophonic line
-        onset_to_pitches: dict[Fraction, list[ScoreEvent]] = defaultdict(list)
-        for e in seq:
-            onset_to_pitches[e.onset].append(e)
-        sorted_onsets = sorted(onset_to_pitches.keys())
-        # Build representative pitch per onset (median)
-        rep: list[tuple[Fraction, int, tuple[str, ...], int | None, str | None]] = []
-        for o in sorted_onsets:
-            evts = onset_to_pitches[o]
-            mids = sorted([e.pitch_midi for e in evts if e.pitch_midi is not None])
-            if not mids:
-                continue
-            median = mids[len(mids)//2]
-            ids = tuple(e.event_id for e in evts)
-            m = evts[0].measure_index
-            mn = evts[0].measure_number
-            rep.append((o, median, ids, m, mn))
-        for i in range(len(rep)-1):
-            o1, p1, ids1, m1, mn1 = rep[i]
-            o2, p2, ids2, m2, mn2 = rep[i+1]
-            interval = p2 - p1
-            direction = "up" if interval > 0 else "down" if interval < 0 else "repeat"
-            tokens.append(
-                DerivedToken(
-                    token_id="tmp",
-                    kind="melodic_interval",
-                    hand=hand if hand in ("right","left") else None,
-                    staff=seq[0].staff if seq else None,
-                    start_onset=o1,
-                    end_onset=o2,
-                    measure_start=m1,
-                    measure_end=m2,
-                    measure_numbers=tuple(filter(None, [mn1, mn2])) if mn1 != mn2 else (mn1,) if mn1 else (),
-                    evidence_event_ids=tuple(list(ids1)+list(ids2)),
-                    confidence=0.9 if interval != 0 else 0.85,
-                    payload={"interval_semitones": interval, "direction": direction, "from_midi": p1, "to_midi": p2},
-                )
-            )
-    return tokens
+def _melodic_intervals(events):
+    """Intervals on candidate lines, not a median of every note in a hand."""
+    from .streams import melodic_candidates, split_candidate
+    result = []
+    for key, lane, sequence, _ in melodic_candidates(events):
+        hand, staff, voice = key
+        for segment, _, _ in split_candidate(sequence, key, events, ()):
+            for (a, _), (b, _) in zip(segment, segment[1:]):
+                left, right = max(a, key=lambda e: e.pitch_midi), max(b, key=lambda e: e.pitch_midi)
+                interval = right.pitch_midi-left.pitch_midi
+                result.append(DerivedToken(token_id="tmp", kind="melodic_interval", hand=hand, staff=staff,
+                    start_onset=left.onset, end_onset=right.onset,
+                    measure_start=left.measure_index, measure_end=right.measure_index,
+                    measure_numbers=tuple(dict.fromkeys(str(e.measure_number) for e in (left, right) if e.measure_number)),
+                    evidence_event_ids=tuple(e.event_id for e in (*a, *b)), confidence=.8,
+                    payload={"interval_semitones": interval, "direction": "up" if interval > 0 else "down" if interval < 0 else "repeat",
+                             "from_midi": left.pitch_midi, "to_midi": right.pitch_midi,
+                             "stream_voice": voice, "candidate_lane": lane, "role": "unresolved"}))
+    return result
 
 
 def _harmonic_simultaneities(events: list[ScoreEvent]) -> list[DerivedToken]:
@@ -459,88 +434,44 @@ def _chord_shapes(events: list[ScoreEvent]) -> list[DerivedToken]:
     return tokens
 
 
-def _pattern_tokens(events: list[ScoreEvent]) -> list[DerivedToken]:
-    """Pattern repetition and break detection via interval contour n-grams."""
-    tokens: list[DerivedToken] = []
-    for hand in ("right","left"):
-        seq = sorted(_events_by_hand(events, hand), key=lambda e: e.onset)
-        # Build per-onset reps
-        groups: dict[Fraction, list[ScoreEvent]] = defaultdict(list)
-        for e in seq:
-            groups[e.onset].append(e)
-        onsets = sorted(groups.keys())
-        reps: list[tuple[Fraction, int, tuple[str,...], int|None, str|None]] = []
-        for o in onsets:
-            evts = groups[o]
-            mids = sorted([e.pitch_midi for e in evts if e.pitch_midi is not None])
-            if not mids:
-                continue
-            med = mids[len(mids)//2]
-            reps.append((o, med, tuple(e.event_id for e in evts), evts[0].measure_index, evts[0].measure_number))
-        if len(reps) < PATTERN_WINDOW*2:
-            continue
-        intervals = [reps[i+1][1]-reps[i][1] for i in range(len(reps)-1)]
-        # Find repeating interval patterns of length 2-3
-        seen: dict[tuple[int,...], list[int]] = defaultdict(list)
-        for window in (2,3):
-            for start in range(len(intervals)-window+1):
-                pat = tuple(intervals[start:start+window])
-                seen[pat].append(start)
-        for pat, positions in seen.items():
-            if len(positions) >= 2:
-                # Check that positions are non-overlapping and separated?
-                # Create repetition tokens for each occurrence after first
-                for pos in positions[1:]:
-                    start_onset = reps[pos][0]
-                    end_onset = reps[pos+len(pat)][0] if pos+len(pat) < len(reps) else reps[-1][0]
-                    m_start = reps[pos][3]
-                    m_end = reps[pos+len(pat)][3] if pos+len(pat) < len(reps) else reps[-1][3]
-                    mns = tuple(sorted({reps[i][4] for i in range(pos, min(pos+len(pat)+1, len(reps))) if reps[i][4]}))
-                    ev_ids = tuple(eid for i in range(pos, min(pos+len(pat)+1, len(reps))) for eid in reps[i][2])
-                    tokens.append(
-                        DerivedToken(
-                            token_id="tmp",
-                            kind="pattern_repetition",
-                            hand=hand,
-                            staff=seq[0].staff if seq else None,
-                            start_onset=start_onset,
-                            end_onset=end_onset,
-                            measure_start=m_start,
-                            measure_end=m_end,
-                            measure_numbers=mns,
-                            evidence_event_ids=ev_ids,
-                            confidence=min(0.92, 0.6 + len(pat)*0.1 + len(positions)*0.05),
-                            payload={"pattern_intervals": pat, "occurrence": pos, "total_occurrences": len(positions)},
-                        )
-                    )
-                # Detect pattern break: after repetition, next interval deviates
-                last_pos = positions[-1]
-                next_idx = last_pos + len(pat)
-                if next_idx < len(intervals):
-                    expected = pat[next_idx % len(pat)] if pat else None
-                    actual = intervals[next_idx]
-                    if expected is not None and abs(actual - expected) > 2:
-                        # break token
-                        br_start = reps[next_idx][0]
-                        br_end = reps[next_idx+1][0] if next_idx+1 < len(reps) else br_start + Fraction(1)
-                        m_start = reps[next_idx][3]
-                        m_end = reps[next_idx+1][3] if next_idx+1 < len(reps) else m_start
-                        mns = tuple(sorted(set(filter(None, [reps[next_idx][4], reps[next_idx+1][4] if next_idx+1 < len(reps) else None]))))
-                        ev_ids = tuple(list(reps[next_idx][2])+list(reps[next_idx+1][2] if next_idx+1 < len(reps) else []))
-                        tokens.append(
-                            DerivedToken(
-                                token_id="tmp",
-                                kind="pattern_break",
-                                hand=hand,
-                                staff=seq[0].staff if seq else None,
-                                start_onset=br_start,
-                                end_onset=br_end,
-                                measure_start=m_start,
-                                measure_end=m_end,
-                                measure_numbers=mns,
-                                evidence_event_ids=ev_ids,
-                                confidence=0.72,
-                                payload={"expected_interval": expected, "actual_interval": actual, "pattern_intervals": pat},
-                            )
-                        )
+def _pattern_tokens(events):
+    """Local repeated cells on scoped lines; transposition is measured explicitly."""
+    from .streams import melodic_candidates, split_candidate
+    tokens = []
+    for key, lane, sequence, _ in melodic_candidates(events):
+        hand, staff, voice = key
+        for segment, _, _ in split_candidate(sequence, key, events, ()):
+            pitches = [max(e.pitch_midi for e in group) for group, _ in segment]
+            intervals = [b-a for a, b in zip(pitches, pitches[1:])]
+            for width in (2, 3):
+                seen = defaultdict(list)
+                for start in range(len(intervals)-width+1):
+                    seen[tuple(intervals[start:start+width])].append(start)
+                for pattern, positions in sorted(seen.items()):
+                    if len(positions) < 2:
+                        continue
+                    for position in positions[1:]:
+                        previous = [p for p in positions if p+width <= position]
+                        if not previous:
+                            continue
+                        reference = previous[0]
+                        notes = [e for group, _ in segment[position:position+width+1] for e in group]
+                        tokens.append(DerivedToken(token_id="tmp", kind="pattern_repetition", hand=hand, staff=staff,
+                            start_onset=min(e.onset for e in notes), end_onset=max(e.end for e in notes),
+                            measure_start=notes[0].measure_index, measure_end=notes[-1].measure_index,
+                            measure_numbers=tuple(dict.fromkeys(str(e.measure_number) for e in notes if e.measure_number)),
+                            evidence_event_ids=tuple(e.event_id for e in notes), confidence=.78,
+                            payload={"pattern_intervals": pattern, "occurrence": position, "total_occurrences": len(positions),
+                                     "transposition_semitones": pitches[position]-pitches[reference],
+                                     "stream_voice": voice, "candidate_lane": lane, "structural_scope": "local_cell"}))
+                    next_index = positions[-1]+width
+                    if next_index < len(intervals) and abs(intervals[next_index]-pattern[0]) > 2:
+                        notes = [e for group, _ in segment[next_index:next_index+2] for e in group]
+                        tokens.append(DerivedToken(token_id="tmp", kind="pattern_break", hand=hand, staff=staff,
+                            start_onset=min(e.onset for e in notes), end_onset=max(e.end for e in notes),
+                            measure_start=notes[0].measure_index, measure_end=notes[-1].measure_index,
+                            measure_numbers=tuple(dict.fromkeys(str(e.measure_number) for e in notes if e.measure_number)),
+                            evidence_event_ids=tuple(e.event_id for e in notes), confidence=.65,
+                            payload={"expected_interval": pattern[0], "actual_interval": intervals[next_index],
+                                     "pattern_intervals": pattern, "stream_voice": voice, "candidate_lane": lane}))
     return tokens
