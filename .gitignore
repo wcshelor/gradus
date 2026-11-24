@@ -44,3 +44,10 @@ archive/learning_support/david_demo/artifacts/**
 # Repository-local generated runs and disposable intermediates
 artifacts/runs/
 artifacts/_scratch/
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*

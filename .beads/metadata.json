@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "gradus",
+  "project_id": "0efcf068-182e-4c72-a0e7-cf499ab8f358"
+}
