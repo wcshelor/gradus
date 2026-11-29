@@ -18,6 +18,12 @@ Current entry points:
 
 - [Current score understanding](current_practice_chunking.md): runtime ownership,
   evidence and reference reviews.
+- [Fingering-aware score support](fingering_support_implementation_plan.md):
+  proposed phased plan for MusicXML fingering, learner annotations, movement
+  analysis, and fingering-informed practice subdivisions. This is future work,
+  not current runtime behavior.
+- [Fingering support contract](fingering_contract.md): Phase F0 record shapes,
+  hand provenance, stale-revision behavior, and synthetic fixture expectations.
 - [Musical passages and practice units](practice_chunks.md): taxonomy, native
   subdivision and compatibility details.
 - [MusicalObject notation](object_notation.md):

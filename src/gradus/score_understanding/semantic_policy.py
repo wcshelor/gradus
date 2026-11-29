@@ -14,6 +14,42 @@ MELODIC_IDS = {'melodic_line', 'stepwise_melody', 'intervallic_melody',
 ARPEGGIO_IDS = {'broken_chord_accompaniment', 'arpeggiated_accompaniment'}
 
 
+def local_broken_chord_evidence(event_ids, events):
+    """Require an unambiguous local note sequence outlining a triad or seventh.
+
+    This is pitch collection evidence, not a claim about key, fingering or role.
+    """
+    by_id = {event.event_id: event for event in events}
+    notes = [by_id[eid] for eid in event_ids if eid in by_id]
+    if len(notes) != len(event_ids) or len(notes) < 4:
+        return None
+    if any(note.is_rest or note.pitch_midi is None for note in notes):
+        return None
+    notes.sort(key=lambda note: (note.onset, note.event_id))
+    if len({note.onset for note in notes}) != len(notes):
+        return None
+    pitches = [note.pitch_midi for note in notes]
+    classes = {pitch % 12 for pitch in pitches}
+    if len(classes) not in (3, 4):
+        return None
+    triads = ((0, 4, 7), (0, 3, 7), (0, 3, 6), (0, 4, 8))
+    sevenths = ((0, 4, 7, 11), (0, 4, 7, 10), (0, 3, 7, 10),
+                (0, 3, 7, 11), (0, 3, 6, 10), (0, 3, 6, 9))
+    matches = [(root, quality) for root in range(12)
+               for quality in (triads if len(classes) == 3 else sevenths)
+               if {(root + interval) % 12 for interval in quality} == classes]
+    if not matches:
+        return None
+    directions = [b - a for a, b in zip(pitches, pitches[1:])]
+    if not (all(iv > 0 for iv in directions) or all(iv < 0 for iv in directions)
+            or len(classes) < len(pitches)):
+        return None
+    root, quality = matches[0]
+    return {'chord_root_pc': root, 'chord_intervals': quality,
+            'chord_member_pitch_classes': tuple(sorted(classes)),
+            'harmonic_evidence': 'exact_local_triad_or_seventh_collection'}
+
+
 def distinct_pedal_candidates(events):
     """Require a distinct sustained/reiterated stream and concurrent variation.
 
@@ -124,13 +160,32 @@ def refine_semantic_parts(objects, events, spans, make_object, score=None):
         stop_context = tuple(eid for eid in span.stop_event_ids if eid in by_id)
         beam = next((group for group in beam_groups
                      if span.start_source_id in group and span.stop_source_id in group), None)
-        if not beam or not start_context or not stop_context:
+        if not start_context or not stop_context:
             continue
-        full_beam_ids = {event_id for source_id in beam
-                         for event_id in event_ids_by_source.get(source_id, ())}
-        marked_beam_event_ids.update(full_beam_ids)
+        if beam is not None:
+            member_ids = {event_id for source_id in beam
+                          for event_id in event_ids_by_source.get(source_id, ())}
+            marked_beam_event_ids.update(member_ids)
+            beam_source_note_ids: list = list(beam)
+            coverage_basis = 'phrase_mark_and_complete_primary_beam_group'
+            grouping_caveat = 'grouping_basis_phrase_mark_and_beam'
+            is_beam_group = True
+        elif score is None:
+            # Without written input there are no beam groups, and event
+            # markings are the fallback grouping evidence. Scope the group to
+            # the span's own voice within the marked onset range so another
+            # voice sounding beneath the same arc is not absorbed.
+            member_ids = {event.event_id for event in events
+                          if event.voice == span.voice
+                          and span.start <= event.onset <= span.stop}
+            beam_source_note_ids = []
+            coverage_basis = 'phrase_mark_and_voice_scoped_group'
+            grouping_caveat = 'grouping_basis_phrase_mark_and_voice'
+            is_beam_group = False
+        else:
+            continue
         target_hand = span.start_hand or (by_id[start_context[0]].hand if start_context else None)
-        notes = sorted([by_id[event_id] for event_id in full_beam_ids
+        notes = sorted([by_id[event_id] for event_id in member_ids
                         if event_id in by_id and not by_id[event_id].is_rest
                         and by_id[event_id].pitch_midi is not None],
                        key=lambda event: (event.onset, event.event_id))
@@ -141,7 +196,10 @@ def refine_semantic_parts(objects, events, spans, make_object, score=None):
             continue
         pitches = [group[0].pitch_midi for _, group in sorted(attacks.items())]
         intervals = [right - left for left, right in zip(pitches, pitches[1:])]
-        if len(set(pitches)) < 3 or any(not 3 <= abs(interval) <= 12 for interval in intervals):
+        # Reviewed marked figures keep boundary whole steps (seconds) at the
+        # edges of an otherwise arpeggiated figure, so seconds are allowed.
+        # Unisons, semitones and leaps beyond an octave still reject the group.
+        if len(set(pitches)) < 3 or any(not 2 <= abs(interval) <= 12 for interval in intervals):
             continue
         ids = tuple(event.event_id for event in notes)
         id_set = set(ids)
@@ -155,10 +213,10 @@ def refine_semantic_parts(objects, events, spans, make_object, score=None):
         staffs = sorted({event.staff for event in notes if event.staff is not None})
         voices = sorted({str(event.voice) for event in notes if event.voice is not None})
         covered = [cell for cell in cells
-                   if len(set(cell.constituent_event_ids) & full_beam_ids) >= 3]
+                   if len(set(cell.constituent_event_ids) & member_ids) >= 3]
         boundary_context = tuple(eid for eid in dict.fromkeys(start_context + stop_context)
                                  if eid not in id_set)
-        caveats = ['grouping_basis_phrase_mark_and_beam']
+        caveats = [grouping_caveat]
         parent = make_object('arpeggiated_accompaniment', hand, start, end, ms, me,
             numbers, ids, tuple(dict.fromkeys(t for c in covered for t in c.token_ids)),
             tuple(dict.fromkeys(g for c in covered for g in c.gesture_ids)), .78,
@@ -169,14 +227,15 @@ def refine_semantic_parts(objects, events, spans, make_object, score=None):
              'source_staffs': staffs, 'source_voices': voices,
              'source_event_hands': sorted(hands),
              'interval_pattern': intervals, 'beam_number': '1',
-             'beam_source_note_ids': list(beam),
-             'coverage_basis': 'phrase_mark_and_complete_primary_beam_group'},
-            tuple(caveats + (['cross_hand_beam_group_spans_staff_assigned_hands'] if len(hands) > 1 else [])),
+             'beam_source_note_ids': beam_source_note_ids,
+             'coverage_basis': coverage_basis},
+            tuple(caveats + (['cross_hand_beam_group_spans_staff_assigned_hands'] if is_beam_group and len(hands) > 1 else [])),
             'marked_beamed_arpeggio_group',
             constituent_event_ids=ids, context_event_ids=boundary_context,
             boundary_reason=span.kind+'_group_end')
         if parent:
-            label = 'Cross-hand arpeggio (beamed phrase group)' if len(hands) > 1 else f'{hand.capitalize()}-hand arpeggio (beamed phrase group)'
+            group_kind = 'beamed phrase group' if is_beam_group else 'phrase group'
+            label = f'Cross-hand arpeggio ({group_kind})' if len(hands) > 1 else f'{hand.capitalize()}-hand arpeggio ({group_kind})'
             parents.append(replace(parent, label=label))
     for cell in cells:
         cell_ids = set(cell.constituent_event_ids)

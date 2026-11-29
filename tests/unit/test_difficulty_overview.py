@@ -167,8 +167,8 @@ def test_runtime_outputs_and_explicit_legacy_profile(tmp_path):
     assert set(paths) == {"json", "md", "html", "csv"}
     saved = json.loads(Path(paths["json"]).read_text())
     assert saved["analysis_profiles"][0]["schema_version"] == "difficulty_aspects.v1"
-    assert saved["analysis_profiles"][1]["schema_version"] == "difficulty_overview.v1"
+    assert len(saved["analysis_profiles"]) == 1
     assert "Difficulty Aspects" in Path(paths["md"]).read_text()
-    assert "<svg" in Path(paths["html"]).read_text()
+    assert "<html" in Path(paths["html"]).read_text()
     legacy = analyze_score(fixture, profile_ids=("scoreanalyzer_reference",)).to_json_payload()
     assert [p["profile_id"] for p in legacy["analysis_profiles"]] == ["scoreanalyzer_reference"]

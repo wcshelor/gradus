@@ -78,7 +78,7 @@ class AnthropicProvider(ProviderAdapter):
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs) -> dict[str, Any]:
         if not self.api_key:
-            return {"role": "assistant", "content": "Anthropic not configured: set ANTHROPIC_API_KEY / GRADUS_ANTHROPIC_API_KEY. Use --provider fake for offline.", "tool_calls": []}
+            return {"role": "assistant", "content": "Anthropic not configured: set ANTHROPIC_API_KEY / GRADUS_ANTHROPIC_API_KEY. Use --provider fake for offline.", "tool_calls": [], "provider_error": {"type": "configuration", "status_code": None, "provider": "anthropic", "message": "Anthropic not configured"}}
 
         url = f"{self.base_url}/v1/messages"
         system, anth_msgs = _messages_to_anthropic(messages)
@@ -104,9 +104,9 @@ class AnthropicProvider(ProviderAdapter):
                 payload = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")[:2000]
-            return {"role": "assistant", "content": f"Anthropic error {e.code}: {err_body[:500]}", "tool_calls": []}
+            return {"role": "assistant", "content": f"Anthropic error {e.code}: {err_body[:500]}", "tool_calls": [], "provider_error": {"type": "http", "status_code": e.code, "provider": "anthropic", "message": f"Anthropic error {e.code}: {err_body[:500]}"}}
         except Exception as e:
-            return {"role": "assistant", "content": f"Anthropic request failed: {e}", "tool_calls": []}
+            return {"role": "assistant", "content": f"Anthropic request failed: {e}", "tool_calls": [], "provider_error": {"type": "network", "status_code": None, "provider": "anthropic", "message": f"Anthropic request failed: {e}"}}}
 
         try:
             # payload content is list of blocks
@@ -122,4 +122,4 @@ class AnthropicProvider(ProviderAdapter):
             # Anthropic may return empty text when tool_use only
             return {"role": "assistant", "content": content, "tool_calls": tcs}
         except Exception as e:
-            return {"role": "assistant", "content": f"Failed to parse Anthropic response: {e}", "tool_calls": []}
+            return {"role": "assistant", "content": f"Failed to parse Anthropic response: {e}", "tool_calls": [], "provider_error": {"type": "parse", "status_code": None, "provider": "anthropic", "message": f"Failed to parse Anthropic response: {e}"}}

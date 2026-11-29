@@ -5,7 +5,13 @@ import argparse
 import json
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+try:
+    from scripts._bootstrap import add_repo_root_to_sys_path
+except ModuleNotFoundError:
+    from _bootstrap import add_repo_root_to_sys_path  # type: ignore
+
+add_repo_root_to_sys_path()
 
 from gradus.assistant.contracts import AssistantRequest
 from gradus.assistant.orchestrator import Orchestrator

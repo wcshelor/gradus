@@ -246,9 +246,12 @@ def main() -> int:
             print(render_markdown_report(payload, profile_id=profiles[0]))
         elif args.format == "html":
             overview = next((p for p in payload["analysis_profiles"] if p["profile_id"] == "difficulty_overview"), None)
-            if overview is None:
-                parser.error("HTML requires the difficulty_overview profile.")
-            print(render_html(payload, overview))
+            if overview is not None:
+                print(render_html(payload, overview))
+            else:
+                from gradus.output.overview import render_canonical_html
+
+                print(render_canonical_html(payload))
         else:
             print(json.dumps(payload, indent=2, sort_keys=True))
         return 0

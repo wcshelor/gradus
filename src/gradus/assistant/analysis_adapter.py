@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 from fractions import Fraction
+from typing import Any
 
 from gradus.assistant.contracts import (
     ANALYSIS_VIEW_SCHEMA_VERSION,
@@ -19,6 +20,19 @@ from gradus.assistant.score_registry import ANALYZER_VERSION, CONFIG_HASH, Score
 from gradus.evidence.selection import intervals_overlap, overlap_interval
 from gradus.normalize.schema import ScoreIR
 from gradus.score_understanding import build_semantic_bundle
+from gradus.assistant.dashboard_analysis import (
+    _compute_difficulty_payload,
+    _build_graph_samples,
+    _build_hotspots,
+    build_dashboard_analysis,
+    build_workspace_analysis,
+    build_shared_dashboard_analysis,
+    build_dashboard_payload,
+    DashboardAnalysis,
+    WorkspaceAnalysis,
+    DashboardAnalysisPayload,
+    WorkspaceAnalysisPayload,
+)
 
 
 def _should_fail_bundle(bundle) -> bool:
@@ -176,7 +190,120 @@ def build_analysis_view(
         summary = summary[:497] + "..."
 
     run_id = new_analysis_run_id()
-    # Namespace occurrence refs by run_id? For now embed via analysis_run_id field, caller must scope.
+
+    # Phase 2: shared dashboard difficulty graph (average + per-dimension series).
+    difficulty_payload, _diff_diag = _compute_difficulty_payload(score)
+    graph_samples = _build_graph_samples(difficulty_payload)
+    hotspots = _build_hotspots(difficulty_payload)
+    if _diff_diag:
+        diagnostics = list(diagnostics) + list(_diff_diag)
+
+    # Context evidence: key changes, dynamics spans, texture/layer entries.
+    context_evidence: list[dict[str, Any]] = []
+    # Key changes across the analysed score (broader contextual evidence).
+    prev_key = None
+    for m in getattr(score, "measures", []) or []:
+        kf = getattr(m, "key_fifths", None)
+        if kf is None:
+            continue
+        if prev_key is not None and kf != prev_key:
+            context_evidence.append({
+                "kind": "key_change",
+                "evidence_type": "contextual",
+                "measure_index": m.measure_index,
+                "measure_numbers": [str(getattr(m, "measure_number", m.measure_index))],
+                "from_key_fifths": prev_key,
+                "to_key_fifths": kf,
+            })
+        prev_key = kf
+    # Dynamics spans overlapping the context window.
+    ctx_start_frac = ctx_start if isinstance(ctx_start, Fraction) else resolved_selection.start
+    ctx_end_frac = ctx_end if isinstance(ctx_end, Fraction) else resolved_selection.end
+    for d in getattr(score, "directions", []) or []:
+        d_start = getattr(d, "start", None)
+        d_end = getattr(d, "end", None)
+        if d_start is None:
+            continue
+        try:
+            ds = d_start if isinstance(d_start, Fraction) else Fraction(str(d_start))
+            de = d_end if isinstance(d_end, Fraction) else (Fraction(str(d_end)) if d_end is not None else ds)
+        except Exception:
+            continue
+        if not (ds < ctx_end_frac and de > ctx_start_frac):
+            continue
+        context_evidence.append({
+            "kind": "dynamics_span",
+            "evidence_type": "contextual",
+            "direction_id": getattr(d, "direction_id", None),
+            "direction_kind": getattr(d, "kind", None),
+            "value": getattr(d, "value", None),
+            "start": str(ds),
+            "end": str(de),
+            "measure_index": getattr(d, "measure_index", None),
+        })
+    # Texture/layer entries from objects overlapping the selection (temporal overlap).
+    for obj in objects:
+        cat = getattr(obj, "category", "") or obj.catalog_id
+        if "texture" in str(cat).lower() or "layer" in str(cat).lower() or "accompaniment" in str(cat).lower():
+            context_evidence.append({
+                "kind": "texture_layer_entry",
+                "evidence_type": "temporal_overlap",
+                "occurrence_id": obj.occurrence_id,
+                "catalog_id": obj.catalog_id,
+                "measure_numbers": list(obj.measure_numbers),
+            })
+
+    # Priority reasons: inspectable criteria, not an opaque score.
+    priority_reasons: list[dict[str, Any]] = []
+    for ev in context_evidence:
+        if ev.get("kind") == "key_change":
+            priority_reasons.append({
+                "criterion": "section_transition",
+                "reason": "Key change at this measure.",
+                "measure_numbers": ev.get("measure_numbers", []),
+                "evidence": [f"key_change:{ev.get('measure_index')}"],
+            })
+        if ev.get("kind") == "dynamics_span" and ev.get("value") in {"crescendo", "diminuendo"}:
+            priority_reasons.append({
+                "criterion": "simultaneous_demands",
+                "reason": f"{ev.get('value').capitalize()} across the phrase.",
+                "measure_numbers": [],
+                "evidence": [f"dynamics_span:{ev.get('direction_id')}"],
+            })
+    # New/recurring pattern or texture change: flag when distinct object categories
+    # appear on adjacent measures within the selection.
+    cats_by_measure: dict[str, set[str]] = {}
+    for obj in objects:
+        for mn in obj.measure_numbers:
+            cats_by_measure.setdefault(str(mn), set()).add(str(obj.catalog_id))
+    if len(cats_by_measure) >= 2:
+        measures_sorted = sorted(cats_by_measure)
+        for i in range(1, len(measures_sorted)):
+            prev_cats = cats_by_measure[measures_sorted[i - 1]]
+            cur_cats = cats_by_measure[measures_sorted[i]]
+            if cur_cats and prev_cats and not (cur_cats <= prev_cats):
+                priority_reasons.append({
+                    "criterion": "new_or_recurring_pattern",
+                    "reason": "New musical object category enters in this measure.",
+                    "measure_numbers": [measures_sorted[i]],
+                    "evidence": [f"object_category_change:{measures_sorted[i-1]}->{measures_sorted[i]}"],
+                })
+
+    direct_refs = tuple(
+        eid for obj in objects for eid in (obj.constituent_event_ids or ())
+    )
+    temporal_refs = tuple(obj.occurrence_id for obj in objects)
+    contextual_refs = tuple(
+        f"{ev.get('kind')}:{ev.get('measure_index') or ev.get('direction_id') or i}"
+        for i, ev in enumerate(context_evidence)
+    )
+
+    provenance = (
+        "score_ir",
+        "semantic_bundle",
+        "assistant.analysis_adapter",
+    )
+
     return AnalysisView(
         schema_version=ANALYSIS_VIEW_SCHEMA_VERSION,
         score_revision=rev.revision,
@@ -192,4 +319,23 @@ def build_analysis_view(
         objects=tuple(objects),
         summary=summary,
         evidence_handles=tuple(o.occurrence_id for o in objects),
+        graph_samples=tuple(graph_samples),
+        hotspots=tuple(hotspots),
+        context_evidence=tuple(context_evidence),
+        provenance=provenance,
+        priority_reasons=tuple(priority_reasons),
+        direct_evidence_refs=direct_refs,
+        temporal_overlap_refs=temporal_refs,
+        contextual_evidence_refs=contextual_refs,
     )
+
+
+# Phase 2 aliases for compatibility.
+build_dashboard_analysis = build_dashboard_analysis
+build_workspace_analysis = build_workspace_analysis
+build_shared_dashboard_analysis = build_shared_dashboard_analysis
+build_dashboard_payload = build_dashboard_payload
+DashboardAnalysis = DashboardAnalysis
+WorkspaceAnalysis = WorkspaceAnalysis
+DashboardAnalysisPayload = DashboardAnalysisPayload
+WorkspaceAnalysisPayload = WorkspaceAnalysisPayload

@@ -112,6 +112,9 @@ family or measure in the whole piece be finished before the meeting.
 5. Polish and rehearse the two passage flows above; keep unsupported or
    unverified capabilities visible as such.
 
+The concrete, ordered agent work is tracked in the
+[dashboard implementation plan](assistant_dashboard_implementation_plan.md).
+
 The current repository has the assistant service/UI baseline, score-object
 analysis, difficulty graph/report code, and early practice/notation components.
 The main integration work is connecting those capabilities into this single

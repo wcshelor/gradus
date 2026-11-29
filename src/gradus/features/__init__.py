@@ -14,6 +14,7 @@ from . import (
     leaps,
     metadata,
     notation,
+    passagework,
     pitch_geometry,
     rhythm,
     statistics,
@@ -33,6 +34,7 @@ EXTRACTOR_MODULES = (
     expression,
     statistics,
     hand_shape,
+    passagework,
 )
 
 

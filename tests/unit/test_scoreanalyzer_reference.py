@@ -59,7 +59,9 @@ def test_analyze_score_emits_scoreanalyzer_reference_payload(tmp_path: Path) -> 
     assert payload["analysis_profiles"]
     profile = payload["analysis_profiles"][0]
     assert profile["profile_id"] == "scoreanalyzer_reference"
-    assert profile["overall_score"] == 2.0
+    # Corrected polyrhythm no longer counts a one-handed tuplet, so the
+    # legacy scoreanalyzer rhythm mark drops and the overall score follows.
+    assert profile["overall_score"] == 1.7
     assert profile["scoreanalyzer_legacy_grade"] == "intermediate"
     assert [dimension["dimension_id"] for dimension in profile["dimensions"]] == [
         "speed",

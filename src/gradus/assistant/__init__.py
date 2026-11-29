@@ -7,6 +7,8 @@ Score analysis remains independent of LLM/learner memory.
 from .contracts import (
     AnalysisView,
     AnalysisViewObject,
+    PassageAnalysis,
+    PassageAnalysisView,
     AssistantRequest,
     AssistantResponse,
     Claim,
@@ -18,6 +20,8 @@ from .contracts import (
 __all__ = [
     "AnalysisView",
     "AnalysisViewObject",
+    "PassageAnalysis",
+    "PassageAnalysisView",
     "AssistantRequest",
     "AssistantResponse",
     "Claim",

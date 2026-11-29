@@ -9,6 +9,10 @@ architecture plan](assistant_architecture_plan.md) records the evidence,
 component boundaries and staged implementation approach; see the
 [implementation status](assistant_implementation_status.md) for what is already
 implemented versus what remains for the demo.
+Fingering import, learner-entered assignments, fingering-aware practice
+subdivisions, and later recommendation research are scoped separately in the
+[fingering support plan](analysis/fingering_support_implementation_plan.md);
+they are not part of the current demo acceptance gate.
 
 `analysis/` contains detailed score/difficulty analysis methods, registries,
 evaluation and semantic documentation. The current semantic map is

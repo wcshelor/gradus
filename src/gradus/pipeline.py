@@ -32,7 +32,7 @@ from gradus.output.json_export import to_json_payload
 from gradus.validation.sanity_checks import run_sanity_checks
 
 
-DEFAULT_PROFILE_IDS = ("difficulty_aspects", "difficulty_overview")
+DEFAULT_PROFILE_IDS = ("difficulty_aspects",)
 
 
 @dataclass(slots=True)
@@ -136,50 +136,63 @@ def analyze_score(
     ]
     if explain_events:
         # Post-processing layer — does not change scores.
-        try:
-            from gradus.difficulty_analysis.events.pipeline import explain_events_for_extraction
+        # Difficulty events are a compatibility layer over the deprecated
+        # difficulty_overview profile. They only run when that profile was
+        # explicitly requested; canonical difficulty_aspects analyses are left
+        # untouched.
+        def _is_overview_profile(p):
+            pid = getattr(p, "profile_id", None)
+            if pid == "difficulty_overview":
+                return True
+            if isinstance(p, dict) and p.get("profile_id") == "difficulty_overview":
+                return True
+            try:
+                pl = p.to_payload() if hasattr(p, "to_payload") else None
+                if isinstance(pl, dict) and pl.get("profile_id") == "difficulty_overview":
+                    return True
+            except Exception:
+                return False
+            return False
+        overview_profile_present = any(_is_overview_profile(p) for p in analysis_profiles)
+        if overview_profile_present:
+            try:
+                from gradus.difficulty_analysis.events.pipeline import explain_events_for_extraction
 
-            overview_payload = next(
-                (p.to_payload() if hasattr(p, "to_payload") else p for p in analysis_profiles if getattr(p, "profile_id", None) == "difficulty_overview" or (isinstance(p, dict) and p.get("profile_id") == "difficulty_overview")),
-                None,
-            )
-            # analysis_profiles are DifficultyAnalysisResult objects — unwrap
-            unwrapped: dict[str, object] | None = None
-            for p in analysis_profiles:
-                try:
-                    pl = p.to_payload()  # type: ignore[union-attr]
-                    if isinstance(pl, dict) and pl.get("profile_id") == "difficulty_overview":
-                        unwrapped = pl
-                        break
-                except Exception:
-                    continue
-            events_payload = explain_events_for_extraction(
-                extraction,
-                unwrapped,
-                options=overview_options,
-            )
+                unwrapped: dict[str, object] | None = None
+                for p in analysis_profiles:
+                    try:
+                        pl = p.to_payload()  # type: ignore[union-attr]
+                        if isinstance(pl, dict) and pl.get("profile_id") == "difficulty_overview":
+                            unwrapped = pl
+                            break
+                    except Exception:
+                        continue
+                events_payload = explain_events_for_extraction(
+                    extraction,
+                    unwrapped,
+                    options=overview_options,
+                )
 
-            # Attach to overview payload in-place (non-breaking)
-            for p in analysis_profiles:
-                try:
-                    pl = p.to_payload()  # type: ignore[union-attr]
-                    if isinstance(pl, dict) and pl.get("profile_id") == "difficulty_overview":
-                        # mutate underlying payload dict
-                        if hasattr(p, "payload") and isinstance(getattr(p, "payload"), dict):
-                            p.payload["difficulty_events"] = events_payload  # type: ignore[attr-defined]
-                        break
-                except Exception:
-                    continue
-        except Exception as exc:  # noqa: BLE001
-            # Never fail analysis because events failed
-            for p in analysis_profiles:
-                try:
-                    pl = p.to_payload()  # type: ignore[union-attr]
-                    if isinstance(pl, dict) and pl.get("profile_id") == "difficulty_overview" and hasattr(p, "payload"):
-                        p.payload["difficulty_events_error"] = str(exc)  # type: ignore[attr-defined]
-                        break
-                except Exception:
-                    continue
+                # Attach to overview payload in-place (non-breaking)
+                for p in analysis_profiles:
+                    try:
+                        pl = p.to_payload()  # type: ignore[union-attr]
+                        if isinstance(pl, dict) and pl.get("profile_id") == "difficulty_overview":
+                            if hasattr(p, "payload") and isinstance(getattr(p, "payload"), dict):
+                                p.payload["difficulty_events"] = events_payload  # type: ignore[attr-defined]
+                            break
+                    except Exception:
+                        continue
+            except Exception as exc:  # noqa: BLE001
+                # Never fail analysis because events failed
+                for p in analysis_profiles:
+                    try:
+                        pl = p.to_payload()  # type: ignore[union-attr]
+                        if isinstance(pl, dict) and pl.get("profile_id") == "difficulty_overview" and hasattr(p, "payload"):
+                            p.payload["difficulty_events_error"] = str(exc)  # type: ignore[attr-defined]
+                            break
+                    except Exception:
+                        continue
 
     return AnalysisResult(
         extraction=extraction,

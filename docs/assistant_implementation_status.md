@@ -9,6 +9,11 @@ connected graph selection → highlighted score objects → multi-object rendere
 practice set → context-aware teacher flow. The next work should prioritize that
 vertical slice over adding unrelated assistant capabilities.
 
+The ordered agent handoff and acceptance gates are in
+[assistant_dashboard_implementation_plan.md](assistant_dashboard_implementation_plan.md).
+Update that plan and this status file as each phase is verified; do not treat
+unverified stubs or aliases as completed integration.
+
 ## Milestone overview
 
 | ID | Dependency | Deliverable | Status | Gate |
@@ -26,6 +31,91 @@ vertical slice over adding unrelated assistant capabilities.
 | **B1** | A1,A3 | Spot-level difficulty annotation (`flag_difficulty`) | **DONE 2026-11-14** | `mark measures 11-12 as difficult` -> resolved `ResolvedSelection` + `DifficultyStore.flag` with `score_revision+selection_handle+start/end/canonical` exact; dedup, cross-user block, stale handle check — `test_difficulty_flag.py` |
 | **B2** | B1 | Component/kind flag (`normalized_kind` + `target_occurrence_id`) | **DONE** | `flag the leap as leap_to_chord` -> `kind_parser.normalize_kind_phrase` (lexical map to `CATALOG_OBJECT_IDS`/`OBJECT_DIMENSIONS`, blocks `deprecated_physical` like `thumb_under`), validates `occurrence_id in AnalysisView.objects`, `unknown_kind`/`blocked_kind`/`unknown_occurrence` errors; `flag as unicorn` -> subjective marker + clarification; cross-staff not split |
 | **B3** | B1,B2,A2 | Typed NL -> system change (hard-coded + LLM) | **DONE** | `kind_parser.contains_difficulty_intent` + `extract_kind_candidate` + `Orchestrator` bounded rounds: explicit `mark|flag|annotate` required (casual `hard` not auto-saved), hard-coded `parse_measure_labels` + taxonomy map handles `11 through 12` + `leap to chord`, LLM (FakeProvider) proposes `resolve_selection->inspect_selection->flag_difficulty`, app validates `kind in allowed`, `occurrence` in view, never invents IDs; deterministic `test_difficulty_flag::test_orchestrator_end_to_end_mark...` + `test_casual_hard_not_auto_flagged` |
+
+## Future research queue (after the current demo slice)
+
+Detailed phase gates and the agent handoff prompt are in the
+[fingering-aware score support plan](analysis/fingering_support_implementation_plan.md).
+
+- **Fingering-aware score support — explore.** From a selected section, an
+  **Enter fingering** action opens a score popup with one active note highlighted.
+  Entering a finger displays its number above/below that note and advances to
+  the next unassigned note; support correction, skip, undo, and finish. For
+  chords, keep all chord tones visible as one onset group but assign each
+  notehead individually, stepping through its tones in a predictable order.
+  Offer direct 1–5 input and a configurable five-key/controller mapping. A
+  standard MIDI piano reports note number and velocity, not which finger played
+  the key, so it cannot identify a finger by itself. Preserve imported
+  MusicXML/MXL markings and learner edits as separate, note-linked data; bind
+  edits to a score revision and learner. Analyze only what explicit assignments
+  support (e.g. rapid finger changes, repeated-finger use, crossing candidates,
+  and fingered hand crossings). Define an inspectable rule-based baseline before
+  considering any difficulty weighting.
+- **AI fingering recommendations — research TODO.** Explore optional,
+  clearly labeled suggestions that can be accepted, edited, or dismissed in the
+  same popup. Keep suggested, accepted, and learner-edited assignments visibly
+  distinct; consider the learner's own prior choices only with their control.
+  Evaluate suggestions against pianist/teacher judgment before presenting them
+  as useful guidance. This is not a current demo deliverable.
+
+### Candidate analyses from explicit fingering
+
+Treat left/right hand assignment as separate note-level input, defaulting from
+staff only as a user-correctable suggestion. Current staff-based assignment
+cannot represent redistributed or cross-staff playing reliably. Keep each
+output linked to the exact notes, fingering source, hand source, and score
+revision. Start with measurements and named candidates rather than an opaque
+fingering difficulty score:
+
+- **Finger transitions:** per-hand sequences of pitch interval, finger-number
+  change, elapsed onset time, duration/overlap, and repeated-finger use. Pair
+  these with Gradus's existing pitch-leap measurements to distinguish a large
+  pitch leap from a finger change that appears to require repositioning.
+- **Crossing candidates:** flag likely thumb-under/over patterns when the
+  pitch direction and finger order reverse in a way consistent with crossing.
+  Separately flag hands whose explicitly assigned pitch ranges cross or overlap
+  in time. Do not equate either pattern with a confirmed physical motion.
+- **Chord assignment:** describe which hand and fingers are assigned to each
+  chord tone, the pitch span, missing/duplicate finger numbers, and whether the
+  assignment changes between nearby chords. Do not label a span uncomfortable
+  without learner-specific evidence.
+- **Finger-use patterns:** summarize use and rapid transitions involving each
+  finger, especially fingers 4 and 5, in context such as repeated notes,
+  sustained notes, chord tones, and melodic-object roles. Call this finger
+  demand or use, not weakness. A learner report such as “my fourth finger feels
+  weak here” is separate evidence that can personalize the explanation.
+- **Consistency and substitutions:** compare finger patterns across repeated
+  or similar passages; retain alternate fingerings and substitutions as
+  alternatives or changes over a held note rather than flattening them into one
+  number.
+
+The research literature supports testing this as a real analysis lane: a
+Mikrokosmos study found fingering-derived features improved difficulty
+classification over a note-only baseline on its dataset, while fingering
+estimation work reports meaningful pianist variation and identifies hand
+interdependence, phrase context, and the gap between prediction probability and
+ergonomic cost as unresolved issues. Treat those findings as motivation for a
+Gradus experiment, not proof that a given finger pattern is difficult for this
+learner.
+
+### Fingering-informed practice subdivisions
+
+Keep the detected musical object (for example, one arpeggio run) as the parent
+musical identity. Fingering and hand assignments can suggest selectable
+subsections at meaningful transitions: a large same-hand relocation, a
+thumb-pass candidate, a hand crossing, or a clearly different fingering
+position/pattern. Do not create a boundary at every finger-number change.
+
+Represent each transition as an evidence-linked anchor between exact note
+events, with its reason and confidence. Build learner-specific `PracticeUnit`
+selections from those anchors, linked back to the parent occurrence. Let
+neighboring units overlap around the transition so the learner can practice
+the approach and landing together; a cut exactly between two notes can remove
+the movement Gradus is trying to help with. In the GUI, show the parent object
+and its proposed subsections, let the learner select, merge, or adjust them,
+and keep the source object intact. This uses the existing object-versus-practice
+selection distinction rather than turning fingering into a new global object
+taxonomy.
 
 ## B-series working notes (2026-11-14 follow-up)
 
@@ -59,7 +149,7 @@ PYTHONPATH=src:. python scripts/assistant_demo.py  # turn1 save preference, turn
 - Headless: `PYTHONPATH=src:. python scripts/assistant_demo.py` — turn1 `Look at measures 11-12... Remember` + turn2 `Mark measures 11-12 as difficult, it's a leap to chord` with receipt `flag_difficulty`.
 - Single utterance: `PYTHONPATH=src:. python scripts/assistant_demo.py --text "Mark measures 11-12 as difficult as hand_shift"` (explicit `mark`+`flag` required; casual `This is hard` does NOT auto-flag — see `test_casual_hard_not_auto_flagged`).
 - Tool-level: via `ToolDispatcher` — `resolve_selection {measure_labels:[11,12]} -> flag_difficulty {selection_handle, verbatim_text, normalized_kind: leap_to_chord, target_occurrence_id: mo:...}` — unknown `occurrence_id` -> `unknown_occurrence`, unknown `kind` -> `unknown_kind`, `thumb_under_scale_passage` -> `blocked_kind`.
-- UI: `PYTHONPATH=src:. python scripts/assistant_demo.py --server --port 8765` -> `http://127.0.0.1:8765` payload now includes `difficulty_annotations`.
+- UI: `PYTHONPATH=src:. python scripts/assistant_demo.py --server --port 8765` -> prints `http://127.0.0.1:8765`; stop with Ctrl+C. Use `--port 8766` for a different port or `--port 0` for an OS-assigned port. If 8765 is occupied, a second copy reports the existing Gradus URL or explains the conflict without terminating anything.
 
 ## Remaining blockers (unchanged)
 
@@ -139,10 +229,142 @@ Live LLM (real provider) unverified; authorized corpus synthetic; production aut
 
 Remaining limitations: live-model verification pending; beat convention for compound meters documented as dotted-quarter beats; session reset only clears ephemeral learner records.
 
+## GUI pass (2026-11-19)
+
+- Graph: hotspot stars rendered on difficulty line at actual window positions; clickable/accessible; auto-select on click.
+- Grouping: `src/gradus/pedagogy/hotspot_grouping.py` merges nearby hotspots with configurable gap and hard max span; preserves constituents.
+- Notation: `/api/passage/notation` renders complete selected passage; no required render button; auto-render on selection and piece open.
+- Practice ideas: `src/gradus/assistant/practice_ideas.py` selects up to 3-5 specific ideas (leaps/arpeggios first), excludes broad labels, stable mapping; color-coded legend; omitted count reported.
+- Tests: `tests/unit/test_hotspot_grouping.py` added; existing GUI/notation tests pass.
+- Limitations: multi-color SVG post-processing depends on Verovio note ids; manual browser E2E not run in this environment.
+
 ## Interruption resume point
 
 B1-B3 implemented and tested. Next: wire real provider adapter (OpenAI/etc.) to same tool schemas, expand held-out scenarios to 30, add UI flag list + undo for difficulties, educator review of kind applicability.
 
 Additional (2026-11-14): provider factory added (`src/gradus/assistant/providers/factory.py`) supporting fake/openai/anthropic/local; `scripts/assistant_live_smoke.py`; `.local/llm.toml.example`; `docs/llm_provider_setup.md`; A9 feasibility `docs/assistant_finetuning_feasibility.md`. No training run authorized.
 
-GUI (G1-G5) implemented 2026-11-14: `src/gradus/assistant/piece_catalog.py` (12 reference pieces, pre-analysis cache), session state in `src/gradus/app/assistant_server.py` (`/api/pieces`, `/api/piece/select`, `/api/session/reset`, session-scoped `resolved_selections`), upgraded frontend with piece selector + chat transcript + highlights/receipts/difficulties. `Orchestrator` now accepts `resolved_selections` + `bundle` for cache reuse. Tests: `tests/unit/test_assistant_gui.py` (4 passed).
+## Final correctness pass (2026-11-15)
+
+### Exact failures reproduced
+1. Mutation authorization was coarse-grained; a malicious provider could substitute another record ID (e.g. delete B when user asked delete A).
+2. ToolContext defaulted mutation permissions to True, allowing direct dispatcher writes without an authorized request.
+3. Response validation returned validated=True for provider errors, malformed payloads, and fabricated evidence IDs/citations (e.g. fake_event_123, Smith2020p42).
+4. History sanitization relied on keyword filtering, allowing learner-memory content to leak when context use was disabled or after deletion/revision.
+5. Idempotency derived keys from request+tool only, so distinct mutations in one request collided; model-supplied keys were trusted.
+6. Evidence run scoping accepted occurrences merely present in the full bundle, bypassing view boundaries.
+
+### Files changed
+- src/gradus/assistant/tool_registry.py (fail-closed defaults, target-bound authorization, idempotency derivation, run scoping, beat validation)
+- src/gradus/assistant/orchestrator.py (target-aware authorization, typed provider errors, structured validation, history metadata sanitization, receipts)
+- src/gradus/assistant/providers/openai_compat.py, anthropic.py (typed provider-error results)
+- src/gradus/app/assistant_server.py (stable request ID retention, persisted analysis run state, session metadata/reset)
+- tests/unit/test_assistant_a3.py, test_difficulty_flag.py (explicit authorization grants)
+- tests/unit/test_assistant_final_correctness.py (new regression/service-level tests)
+
+### Tests and results
+- tests/unit/test_assistant*.py tests/unit/test_difficulty_flag.py: 70 passed
+- tests/unit/test_corrected_parts.py test_main_melody_prior.py test_evidence_foundation.py test_piece_analysis_orchestration.py: 77 passed
+- tests/unit/test_assistant_final_correctness.py: 8 passed
+
+### Offline versus live-model verification
+Offline deterministic tests pass. Live provider adapters were updated to typed error results but not exercised against live endpoints.
+
+### Remaining limitations
+- Target resolution for natural-language mutations uses lexical heuristics; ambiguous requests may be denied rather than clarified via UI.
+- Analysis run persistence is in-memory per server session.
+- Semantic support of claims remains evaluation-only.
+
+GUI (G1-G5) implemented 2026-11-14; Phase 2 dashboard analysis payload implemented 2026-11-18 (`src/gradus/assistant/dashboard_analysis.py`, `/api/analysis`).: `src/gradus/assistant/piece_catalog.py` (12 reference pieces, pre-analysis cache), session state in `src/gradus/app/assistant_server.py` (`/api/pieces`, `/api/piece/select`, `/api/session/reset`, session-scoped `resolved_selections`), upgraded frontend with piece selector + chat transcript + highlights/receipts/difficulties. `Orchestrator` now accepts `resolved_selections` + `bundle` for cache reuse. Tests: `tests/unit/test_assistant_gui.py` (4 passed).
+
+## Fingering Phase F0 (2026-11-22)
+
+- Contract: `docs/analysis/fingering_contract.md` defines printed fingering,
+  learner assignment, model proposal, hand provenance, alternate/substitution,
+  tied-note, and stale-score-revision records, plus fact/default/proposal/
+  interpretation boundaries.
+- Fixtures: six self-authored synthetic MusicXML/MXL pairs under
+  `tests/fixtures/fingering_*.{musicxml,mxl}` covering simple scale, tie
+  substitution, chord individual fingerings, cross-staff, alternate, and
+  malformed finger text.
+- Verification: `tests/unit/test_fingering_fixtures.py` (5 passed);
+  `git diff --check`.
+- F0 does not change runtime behavior or parse fingering. Next unblocked
+  phase: F1 (MusicXML/MXL source fingering preservation).
+
+## Fingering Phase F1 (2026-11-22)
+
+- Source fingering model: `SourceFingeringIR` + `WrittenNoteIR.source_fingerings`.
+- Parsing: namespaced/unnamespaced MusicXML, verbatim text, diagnostics for
+  uninterpretable values, alternate/substitution/placement/print-style preserved.
+- Tie identity and revision hashing verified.
+- Tests: `tests/unit/test_fingering_source_import.py` (8 passed).
+- Next unblocked phase: F2 (learner annotation persistence and service boundary).
+
+## Fingering Phase F2 (2026-11-22)
+
+- Store: `src/gradus/learner_context/fingering_store.py` (`FingeringStore` /
+  `FingeringAnnotationStore`), separate SQLite tables, not free-text memory.
+- Operations: create/update/delete/accept-proposal/undo plus list/get; validation
+  against current revision and source note IDs; idempotency and soft delete.
+- Tests: `tests/unit/test_fingering_annotations.py` (13 passed).
+- Next unblocked phase: F3 (enter-fingering popup).
+
+## Fingering Phase F3 (2026-11-22)
+
+- Service: `src/gradus/fingering/entry.py` (`FingeringEntrySession`,
+  `build_fingering_slots`) with keyboard entry, chord ordering, save/reload,
+  stale handling.
+- Manual browser checklist: `docs/analysis/fingering_f3_browser_checklist.md`.
+- Tests: `tests/unit/test_fingering_entry.py` (10 passed).
+- Next unblocked phase: F4 (deterministic fingering-aware descriptors and candidates).
+
+## Fingering Phase F4 (2026-11-22)
+
+- Analysis: `src/gradus/fingering/analysis.py` (`analyze_fingering`) with
+  transitions, candidates, chord summaries, finger-use, repeated-finger patterns,
+  substitutions, explicit empty/partial/unresolved/missing states.
+- Tests: `tests/unit/test_fingering_analysis.py` (12 passed).
+- Next unblocked phase: F5 (fingering-informed practice subdivisions).
+
+## Fingering Phases F5-F7 (2026-11-22)
+
+- F5 service hardening: event-proximity grouping, parent-constituent-bounded
+  subunits, and validated manual event selections. Focused tests cover those
+  invariants. Manual state persistence/reload, lifecycle controls, and rendered
+  highlighting remain unimplemented; F5 acceptance is partial.
+- F6 service hardening: current-revision accepted assignments only, detector
+  candidates omitted from teacher facts, and exercise steps linked to event IDs.
+  UI feedback and evaluation remain open; F6 acceptance is partial.
+- F7 remains recommendation baseline scaffolding, not a validated recommender.
+  Annotation protection is scoped to user/piece/revision, and comparisons
+  report exact overlap and abstention separately. Dataset, expert evaluation,
+  and accept/edit/dismiss UI remain open; training remains unauthorized.
+- Service-level code exists for F0-F7, but the end-to-end acceptance gates are
+  not all met. See the phase plan for the remaining gaps.
+
+## Demo UI simplification and analysis progress (2026-11-29)
+
+- `src/gradus/app/assistant_server.py`: removed the library's raw measure-label
+  line; removed the dashboard's "Notation & Practice Objects", "Clear
+  selection", "Load reviewed example", "Hotspot N"/dimension detail, and
+  duplicate "Passage selection" section. Start/end measure inputs now sit
+  directly under the graph legend. Hotspot clicks and manual entry both call
+  `selectPassage()`, which renders notation and optionally scrolls to it.
+- `src/gradus/assistant/analysis_progress.py`: ordered stage names, stable run
+  ID, monotonic normalized progress, explicit `active`/`completed`/`cached`/
+  `failed` statuses.
+- `src/gradus/assistant/analysis_runner.py`: real pipeline instrumentation for
+  score load, normalization, semantic bundle, difficulty, dashboard assembly,
+  and completion. Completion is reported only after the payload is serialized.
+- `src/gradus/assistant/piece_catalog.py` and
+  `src/gradus/assistant/dashboard_analysis.py`: instrumentation hooks at the
+  actual boundaries; no timers or fabricated percentages.
+- `/api/piece/select` is selection-only; `/api/analysis/stream` streams
+  milestones, and `/api/analysis` keeps the synchronous JSON form. Cached
+  stages are labeled as reused; failures emit `failed` plus `error` and never
+  reach 100%.
+- Contract and stage table: [assistant_analysis_progress.md](assistant_analysis_progress.md).
+- Tests: `tests/unit/test_assistant_dashboard_ui.py`,
+  `tests/unit/test_assistant_analysis_progress.py`; existing GUI, start-up, and
+  piece-library tests preserved.

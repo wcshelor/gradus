@@ -205,6 +205,8 @@ _ASPECT_DEFINITIONS = (
             "expression.wedge_start_count",
             "expression.crescendo_start_count",
             "expression.diminuendo_start_count",
+            "expression.crescendo_coverage_ratio",
+            "expression.diminuendo_coverage_ratio",
             "expression.staff_specific_dynamic_ratio",
         ),
         "feature_prefixes": ("expression.",),
@@ -265,6 +267,8 @@ _ASPECT_DEFINITIONS = (
             "expression.wedge_start_count",
             "expression.crescendo_start_count",
             "expression.diminuendo_start_count",
+            "expression.crescendo_coverage_ratio",
+            "expression.diminuendo_coverage_ratio",
             "expression.staff_specific_dynamic_ratio",
             "metadata.tempo_change_count",
         ),
@@ -290,6 +294,7 @@ _ASPECT_DEFINITIONS = (
 # Temporal feature IDs that are windowable and used for per-aspect series.
 # Excludes piece-level metadata except pitch_range which is windowable via measure range.
 TEMPORAL_FEATURE_IDS = (
+    "passagework.sustained_short_note_demand",
     "rhythm.note_density",
     "rhythm.attack_density",
     "rhythm.shortest_written_duration",
@@ -339,6 +344,8 @@ TEMPORAL_FEATURE_IDS = (
     "expression.wedge_start_count",
     "expression.crescendo_start_count",
     "expression.diminuendo_start_count",
+    "expression.crescendo_coverage_ratio",
+    "expression.diminuendo_coverage_ratio",
     "expression.staff_specific_dynamic_ratio",
 )
 
@@ -504,6 +511,28 @@ class DifficultyAspectsProfile:
                     regions_for_graph,
                     hand_mode=hand_mode_for_graph,
                 )
+                # Keep the underlying event identities available to graph
+                # consumers; aggregate feature records only retain a span.
+                from gradus.features.passagework import detect_runs
+                from gradus.temporal.selection import select_region
+
+                passagework_evidence = []
+                for region in regions_for_graph:
+                    local_score = select_region(extraction.score, region)
+                    local_runs = [run for hand in ("left", "right") for run in detect_runs(local_score, hand)]
+                    passagework_evidence.append([
+                        {
+                            "hand": run.hand,
+                            "start": str(run.start),
+                            "end": str(run.end),
+                            "note_ids": list(run.note_ids),
+                            "evidence_note_ids": list(run.evidence_note_ids),
+                            "pitch_range_semitones": run.pitch_range,
+                            "mean_interval_semitones": run.mean_interval,
+                            "score": run.score,
+                        }
+                        for run in local_runs
+                    ])
 
                 # Build graph hotspots ranked by graph composite (mirrors aspect hotspots)
                 graph_hotspots = []
@@ -709,6 +738,7 @@ class DifficultyAspectsProfile:
                     "contributors_per_window": per_window_contributors,
                     "graph_contributors": per_window_contributors,
                     "graph_contributors_per_window": per_window_contributors,
+                    "passagework_evidence_per_window": passagework_evidence,
                     "hotspots": graph_hotspots,
                     "graph_hotspots": graph_hotspots,
                     "candidate_sections": graph_hotspots,
@@ -762,12 +792,19 @@ def _build_temporal_aspect_data(extraction, options=None):
         if options is not None and isinstance(options, OverviewOptions):
             opts = options
         else:
-            opts = OverviewOptions()
+            # The learner-facing graph owns exactly one printed measure per
+            # sample. Wider overlapping windows remain comparison views, not
+            # the default line shown in the dashboard.
+            opts = OverviewOptions(
+                window_size=1,
+                stride=1,
+                companion_window_sizes=(2, 4),
+            )
     except Exception:
         # Fallback defaults
         class _FallbackOpts:
             window = "measure"
-            window_size = 2
+            window_size = 1
             stride = 1
             hand = "both"
             top_sections = 5

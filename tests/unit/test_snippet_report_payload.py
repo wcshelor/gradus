@@ -9,12 +9,15 @@ FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "minimal_
 
 
 def _payload(tmp_path: Path):
-    result = analyze_score(FIXTURE)
+    score = Path(__file__).resolve().parents[2] / "data" / "evaluation" / "known_levels" / "cipi" / "beethoven" / "beethoven_bagatelle-a-major-op.-119,10-mvt1.musicxml"
+    src = score if score.is_file() else FIXTURE
+    result = analyze_score(src, profile_ids=("difficulty_overview",))
     return result.to_json_payload()
 
 
 def test_aspects_hotspots_have_snippet_fields(tmp_path: Path):
-    payload = _payload(tmp_path)
+    result = analyze_score(FIXTURE)
+    payload = result.to_json_payload()
     aspects = next(p for p in payload["analysis_profiles"] if p["profile_id"] == "difficulty_aspects")
     assert aspects["hotspots"]
     for hs in aspects["hotspots"]:
@@ -37,7 +40,7 @@ def test_overview_candidate_sections_have_snippet_fields(tmp_path: Path):
 
     score = _P(__file__).resolve().parents[2] / "data" / "evaluation" / "known_levels" / "cipi" / "beethoven" / "beethoven_bagatelle-a-major-op.-119,10-mvt1.musicxml"
     src = score if score.is_file() else FIXTURE
-    result = analyze_score(src)
+    result = analyze_score(src, profile_ids=("difficulty_overview",))
     payload = result.to_json_payload()
     overview = next(p for p in payload["analysis_profiles"] if p["profile_id"] == "difficulty_overview")
     # sections may still be empty for some scores; check structure when present, otherwise verify consolidator contract

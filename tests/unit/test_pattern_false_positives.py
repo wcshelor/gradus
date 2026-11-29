@@ -6,12 +6,43 @@ from test_chord_landing_octave_fix import _ev
 from gradus.score_understanding.derived_tokens import derive_all
 from gradus.score_understanding.musical_objects import (
     _detect_chromatic_line, _detect_repeated_chord_accompaniment,
-    _detect_stride_pedal_tremolo,
+    _detect_stride_pedal_tremolo, _detect_broken_arpeggiated,
 )
+from gradus.score_understanding.gestures import build_gestures
 
 
 def notes(pitches):
     return [_ev(str(i), Fraction(i), p) for i, p in enumerate(pitches)]
+
+
+def test_intervallic_melody_does_not_become_broken_chord_without_harmony():
+    # Three successive skips satisfy the old interval-only fallback and
+    # gesture rule, but these four distinct pitch classes outline no triad or
+    # seventh chord in the supported local vocabulary.
+    from gradus.score_understanding.musical_objects import build_musical_objects
+    for pitches in ([60, 64, 69, 74], [60, 64, 68, 71]):
+        events = [replace(e, hand='right', staff=1) for e in notes(pitches)]
+        tokens = derive_all(events)
+        gestures = build_gestures(events, tokens)
+        objects = build_musical_objects(events, tokens, gestures)
+        assert not any(g.kind == 'arpeggio' for g in gestures)
+        assert not any(o.object_id in {'broken_chord_accompaniment', 'arpeggiated_accompaniment'}
+                       for o in objects)
+        assert any(o.object_id == 'intervallic_melody' for o in objects)
+
+
+def test_local_chord_tones_keep_exact_broken_chord_evidence():
+    events = notes([60, 64, 67, 72])
+    tokens = derive_all(events)
+    gestures = build_gestures(events, tokens)
+    objects = _detect_broken_arpeggiated(events, tokens, gestures)
+    assert len([g for g in gestures if g.kind == 'arpeggio']) == 1
+    broken = next(o for o in objects if o.object_id == 'broken_chord_accompaniment')
+    assert broken.constituent_event_ids == ('0', '1', '2', '3')
+    assert (broken.start_onset, broken.end_onset) == (Fraction(0), Fraction(3))
+    assert broken.payload['chord_member_pitch_classes'] == (0, 4, 7)
+    assert broken.payload['harmonic_evidence'] == 'exact_local_triad_or_seventh_collection'
+    assert 'heuristic_only_no_harmony' not in broken.caveats
 
 
 def test_chromatic_requires_semitones_not_key_signature_alterations():

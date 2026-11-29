@@ -157,9 +157,13 @@ def main(argv: list[str] | None = None) -> int:
             overview = next((p for p in analysis_profiles if p.get("profile_id") == "difficulty_overview"), None)
             if overview is not None:
                 html = render_html(payload, overview)
-                tmp_html = html_path.with_suffix(".tmp.html")
-                tmp_html.write_text(html, encoding="utf-8")
-                tmp_html.replace(html_path)
+            else:
+                from gradus.output.overview import render_canonical_html
+
+                html = render_canonical_html(payload)
+            tmp_html = html_path.with_suffix(".tmp.html")
+            tmp_html.write_text(html, encoding="utf-8")
+            tmp_html.replace(html_path)
         except Exception:
             pass
 
@@ -167,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
         statuses: list[str] = []
         for prof in payload.get("analysis_profiles", []) or []:
             if isinstance(prof, dict):
-                for key in ("candidate_sections", "hotspots"):
+                for key in ("candidate_sections", "hotspots", "graph_hotspots"):
                     secs = prof.get(key)
                     if isinstance(secs, list):
                         for s in secs:

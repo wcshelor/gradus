@@ -75,6 +75,7 @@ GRAPH_DIMENSIONS_BY_ID: Dict[str, Dict[str, str]] = {d["id"]: d for d in _GRAPH_
 # Draft contributions from docs/front_facing_graph_taxonomy.md (design weights, not validated difficulty weights)
 # Context-only features (metadata.length_quarters, measure_count, note_count, page_count) are intentionally excluded.
 FEATURE_TO_DIMENSION_WEIGHTS: Dict[str, Dict[str, float]] = {
+    "passagework.sustained_short_note_demand": {"finger_dexterity": 1.0},
     # rhythm — retuned: finger dexterity represents quick/sequential finger activity, not note/chord density
     "rhythm.note_density": {"rhythm_timing": 0.55, "hand_movement_position": 0.20, "finger_dexterity": 0.05, "layers_coordination": 0.05},
     "rhythm.attack_density": {"rhythm_timing": 0.65, "finger_dexterity": 0.15, "layers_coordination": 0.05},
@@ -136,6 +137,8 @@ FEATURE_TO_DIMENSION_WEIGHTS: Dict[str, Dict[str, float]] = {
     "expression.wedge_start_count": {"expression_sound_control": 0.80, "rhythm_timing": 0.15, "layers_coordination": 0.05},
     "expression.crescendo_start_count": {"expression_sound_control": 0.80, "rhythm_timing": 0.15, "layers_coordination": 0.05},
     "expression.diminuendo_start_count": {"expression_sound_control": 0.80, "rhythm_timing": 0.15, "layers_coordination": 0.05},
+    "expression.crescendo_coverage_ratio": {"expression_sound_control": 0.90, "rhythm_timing": 0.05, "layers_coordination": 0.05},
+    "expression.diminuendo_coverage_ratio": {"expression_sound_control": 0.90, "rhythm_timing": 0.05, "layers_coordination": 0.05},
     "expression.staff_specific_dynamic_ratio": {"expression_sound_control": 0.70, "layers_coordination": 0.30},
     # statistics
     "statistics.pitch_mean": {"hand_movement_position": 0.30},
@@ -329,6 +332,14 @@ def compute_graph_series(
             else:
                 # weighted mean in [0,1]
                 mean_val = weighted_sum / weight_total
+                if dim_id == "finger_dexterity":
+                    passagework = next((c[1] for c in contribs if c[0] == "passagework.sustained_short_note_demand"), 0.0)
+                    # Treat sustained hand-specific motion as an anchor, while
+                    # preserving the old composite when no passagework is present.
+                    other_sum = sum(c[2] for c in contribs if c[0] != "passagework.sustained_short_note_demand")
+                    other_weight = sum(c[3] for c in contribs if c[0] != "passagework.sustained_short_note_demand")
+                    baseline = other_sum / other_weight if other_weight else 0.0
+                    mean_val = max(baseline, 0.25 * baseline + 0.75 * passagework)
                 raw_vals.append(mean_val)
                 norm_vals.append(mean_val)
                 smoothed.append(mean_val)

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "project_id": "gradus",
+  "base_branch": "main",
+  "worktree_root": "/Users/campshelor/worktrees/taskbox/gradus",
+  "max_active_implementation_tasks": 1,
+  "default_resource_lane": "default",
+  "verification_scope": {
+    "scope": "full"
+  },
+  "commands": {
+    "setup": [],
+    "checks": [
+      [
+        "/Users/campshelor/repos/gradus/.venv/bin/python",
+        "-m",
+        "pytest",
+        "-q"
+      ]
+    ],
+    "review": []
+  },
+  "permissions": {
+    "allow_network": false,
+    "allow_destructive_commands": false,
+    "allow_push": false,
+    "allow_merge": false,
+    "allow_publish": false
+  },
+  "integration": {
+    "require_review": true,
+    "allow_auto_merge": false
+  }
+}

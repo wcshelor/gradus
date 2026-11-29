@@ -28,7 +28,10 @@ applications merely because they started as separate experiments.
 `MusicalObject` identifies recognizable structure; an occurrence has its own ID.
 `MusicalPassage` groups material; `PracticeUnit` selects repeatable material.
 Selections may overlap, bridge objects and cross barlines. They are not a strict
-single-parent hierarchy. Fingering and exact physical motion remain out of scope.
+single-parent hierarchy. Fingering is not current runtime behavior; its
+proposed future import, annotation, analysis, and practice-subdivision lane is
+scoped in `docs/analysis/fingering_support_implementation_plan.md`. Exact
+physical motion remains outside score-only inference.
 
 The Python import is `gradus`; the installed command is `gradus`. Historical
 serialized names such as `piano_difficulty.score_payload` remain for compatibility,

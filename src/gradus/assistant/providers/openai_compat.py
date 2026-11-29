@@ -107,7 +107,7 @@ class OpenAICompatProvider(ProviderAdapter):
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs) -> dict[str, Any]:
         if not self.api_key:
-            return {"role": "assistant", "content": "LLM provider not configured: set OPENAI_API_KEY / GRADUS_OPENAI_API_KEY or GRADUS_LLM_BASE_URL for local. Falling back: use --provider fake for offline.", "tool_calls": []}
+            return {"role": "assistant", "content": "LLM provider not configured: set OPENAI_API_KEY / GRADUS_OPENAI_API_KEY or GRADUS_LLM_BASE_URL for local. Falling back: use --provider fake for offline.", "tool_calls": [], "provider_error": {"type": "configuration", "status_code": None, "provider": "openai_compat", "message": "LLM provider not configured"}}
 
         url = f"{self.base_url}/chat/completions"
         headers = {
@@ -132,9 +132,9 @@ class OpenAICompatProvider(ProviderAdapter):
                 payload = json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as e:
             err_body = e.read().decode("utf-8", errors="ignore")[:2000]
-            raise ProviderError(f"OpenAI-compatible API error {e.code}: {err_body[:500]}", status_code=e.code, provider="openai_compat") from e
+            return {"role": "assistant", "content": f"OpenAI-compatible API error {e.code}: {err_body[:500]}", "tool_calls": [], "provider_error": {"type": "http", "status_code": e.code, "provider": "openai_compat", "message": f"OpenAI-compatible API error {e.code}: {err_body[:500]}"}}
         except Exception as e:
-            raise ProviderError(f"OpenAI-compatible request failed: {e}", provider="openai_compat") from e
+            return {"role": "assistant", "content": f"OpenAI-compatible request failed: {e}", "tool_calls": [], "provider_error": {"type": "network", "status_code": None, "provider": "openai_compat", "message": f"OpenAI-compatible request failed: {e}"}}
 
         # Parse OpenAI response
         try:
@@ -153,4 +153,4 @@ class OpenAICompatProvider(ProviderAdapter):
                 tcs.append({"id": tc.get("id", f"call_{name}"), "name": name, "arguments": args})
             return {"role": "assistant", "content": content, "tool_calls": tcs}
         except Exception as e:
-            return {"role": "assistant", "content": f"Failed to parse OpenAI response: {e} payload={str(payload)[:800]}", "tool_calls": []}
+            return {"role": "assistant", "content": f"Failed to parse OpenAI response: {e} payload={str(payload)[:800]}", "tool_calls": [], "provider_error": {"type": "parse", "status_code": None, "provider": "openai_compat", "message": f"Failed to parse OpenAI response: {e}"}}

@@ -23,6 +23,6 @@ def test_render_verbose_report_includes_feature_and_profile_details() -> None:
     assert "- notation.accidental_count" in report
     assert "source span: measure 2" in report
     assert "- Profile: scoreanalyzer_reference (version 1.0)" in report
-    assert "overall score: 2.0" in report
+    assert "overall score: 1.7" in report
     assert "summary: Estimated speed ratio 42.6% from tempo 100 and significant shortest value 12." in report
     assert "Top-Level Diagnostics" in report

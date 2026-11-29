@@ -181,20 +181,24 @@ def _block_chord_landings(events: list[ScoreEvent], tokens: list[DerivedToken]) 
 
 def _arpeggio_gestures(events, tokens):
     """Local arpeggio evidence on a single candidate lane; not a whole phrase."""
-    from .semantic_policy import interval_runs
+    from .semantic_policy import interval_runs, local_broken_chord_evidence
     gestures = []
-    for (hand, staff, voice, lane), run in interval_runs(tokens, lambda iv: iv in (3, 4)):
+    for (hand, staff, voice, lane), run in interval_runs(tokens, lambda iv: 3 <= iv <= 7):
         if len(run) < 3:
+            continue
+        ids = tuple(dict.fromkeys(eid for token in run for eid in token.evidence_event_ids))
+        harmony = local_broken_chord_evidence(ids, events)
+        if harmony is None:
             continue
         m_start, m_end, mns = _merge_measure_numbers(run)
         gestures.append(Gesture(gesture_id="tmp", kind="arpeggio", hand=hand,
             start_onset=run[0].start_onset, end_onset=run[-1].end_onset,
             measure_start=m_start, measure_end=m_end, measure_numbers=mns,
             token_ids=tuple(t.token_id for t in run),
-            evidence_event_ids=tuple(dict.fromkeys(eid for t in run for eid in t.evidence_event_ids)),
+            evidence_event_ids=ids,
             confidence=.8, payload={"interval_pattern": tuple(t.payload['interval_semitones'] for t in run),
                                     "type": "broken_chord", "stream_staff": staff, "stream_voice": voice,
-                                    "candidate_lane": lane, "structural_scope": "local_cell"}))
+                                    "candidate_lane": lane, "structural_scope": "local_cell", **harmony}))
     return gestures
 
 

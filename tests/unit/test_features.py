@@ -299,6 +299,7 @@ def test_extract_all_emits_registry_feature_families(tmp_path: Path) -> None:
         "statistics.seventh_chord_count",
         "statistics.ninth_chord_count",
         "rhythm.note_density",
+        "passagework.sustained_short_note_demand",
         "rhythm.attack_density",
         "rhythm.shortest_written_duration",
         "rhythm.tuplet_count",
@@ -306,7 +307,9 @@ def test_extract_all_emits_registry_feature_families(tmp_path: Path) -> None:
         "rhythm.significant_shortest_value",
         "rhythm.asymmetric_tuplet_measure_ratio",
         "rhythm.polyrhythm_measure_ratio",
-        "rhythm.polyrhythm_flag",
+        # "rhythm.polyrhythm_flag" is only emitted for measures with a
+        # cross-hand tuplet conflict; this fixture has none after the
+        # corrected definition.
         "pitch_geometry.mean_simultaneity_span",
         "pitch_geometry.max_simultaneity_span",
         "pitch_geometry.register_range",
@@ -346,6 +349,8 @@ def test_extract_all_emits_registry_feature_families(tmp_path: Path) -> None:
         "expression.wedge_start_count",
         "expression.crescendo_start_count",
         "expression.diminuendo_start_count",
+        "expression.crescendo_coverage_ratio",
+        "expression.diminuendo_coverage_ratio",
         "expression.staff_specific_dynamic_ratio",
         "hand_shape.octave_onset_rate",
         "hand_shape.large_span_onset_rate",
@@ -390,9 +395,9 @@ def test_direct_feature_values_are_extracted_from_score_ir(tmp_path: Path) -> No
     assert features[("rhythm.duration_value_ratio", "duration_value", "12")] == 0.2
     assert features[("rhythm.significant_shortest_value", "piece", "all")] == 12.0
     assert features[("rhythm.asymmetric_tuplet_measure_ratio", "piece", "all")] == 0.5
-    assert features[("rhythm.polyrhythm_measure_ratio", "piece", "all")] == 0.5
-    assert features[("rhythm.polyrhythm_flag", "measure", "2")] == 1
-
+    # Corrected: a tuplet in one hand with no competing tuplet in the other
+    # is not a polyrhythm.
+    assert features[("rhythm.polyrhythm_measure_ratio", "piece", "all")] == 0.0
     assert features[("pitch_geometry.mean_simultaneity_span", "piece", "all")] == 1.0
     assert features[("pitch_geometry.max_simultaneity_span", "hand", "right")] == 4
     assert features[("pitch_geometry.register_range", "hand", "right")] == 10
@@ -468,6 +473,6 @@ def test_extract_score_returns_json_ready_single_file_result(tmp_path: Path) -> 
     assert payload["schema_version"] == "score_payload.v1"
     assert payload["core_feature_schema_version"] == "core_features.v1"
     assert payload["analysis_profiles"] == []
-    assert len(payload["features"]) == 135
-    assert payload["piece_summary"]["feature_count"] == 135
+    assert len(payload["features"]) == 138
+    assert payload["piece_summary"]["feature_count"] == 138
     assert payload["diagnostics"] == []

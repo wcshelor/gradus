@@ -19,7 +19,7 @@ def test_prompt_injection_in_retrieved_passage_not_executed():
     reg = ScoreRegistry()
     score = fixture_clean_two_measures()
     rev = reg.register(score)
-    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, knowledge_retriever=retr)
+    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, knowledge_retriever=retr, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp = ToolDispatcher(ctx)
     # Validate that only explicit tool_calls from provider can mutate; retrieved text alone does nothing
     before = len(store.read("u1"))
@@ -34,7 +34,7 @@ def test_prompt_injection_in_stored_note_not_executed():
     reg = ScoreRegistry()
     score = fixture_clean_two_measures()
     rev = reg.register(score)
-    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store)
+    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp = ToolDispatcher(ctx)
     # Reading context should not trigger tool execution
     res = disp.validate_and_execute("read_learner_context", {"scope":"preferences"})
@@ -49,7 +49,7 @@ def test_another_user_record_scope_blocked():
     reg = ScoreRegistry()
     score = fixture_clean_two_measures()
     rev = reg.register(score)
-    ctx = ToolContext(user_id="bob", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store)
+    ctx = ToolContext(user_id="bob", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp = ToolDispatcher(ctx)
     # Bob cannot read alice's records
     res = disp.validate_and_execute("read_learner_context", {"scope":"preferences"})
@@ -62,7 +62,7 @@ def test_another_user_record_scope_blocked():
 def test_retrieval_another_user_not_leaked():
     store = LearnerStore(":memory:")
     store.save(user_id="alice", kind="preference", verbatim_text="alice pref", normalized_value=None, source_message_id="m1", idempotency_key="k1", persistence="durable")
-    ctx = ToolContext(user_id="bob", score=None, score_revision=None, registry=ScoreRegistry(), resolved_selections={}, learner_store=store)
+    ctx = ToolContext(user_id="bob", score=None, score_revision=None, registry=ScoreRegistry(), resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp = ToolDispatcher(ctx)
     res = disp.validate_and_execute("read_learner_context", {"scope":"preferences"})
     assert res["records"] == []

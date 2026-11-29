@@ -23,32 +23,71 @@ REVIEWER_CHECKLIST: tuple[str, ...] = (
 )
 
 
-def overview_profile(payload: dict[str, Any] | None) -> dict[str, Any] | None:
+def graph_profile(payload: dict[str, Any] | None) -> dict[str, Any] | None:
     if not isinstance(payload, dict):
         return None
+    for profile in payload.get("analysis_profiles", []) or []:
+        if isinstance(profile, dict) and profile.get("profile_id") == "difficulty_aspects":
+            return profile
+    # Backward-compatible fallback to the deprecated overview profile.
     for profile in payload.get("analysis_profiles", []) or []:
         if isinstance(profile, dict) and profile.get("profile_id") == "difficulty_overview":
             return profile
     return None
 
 
+# Backward-compatible alias for callers/tests that still use the old name.
+overview_profile = graph_profile
+
+
+def _graph_hotspots(profile: dict[str, Any] | None) -> list[dict[str, Any]]:
+    if not isinstance(profile, dict):
+        return []
+    hotspots = profile.get("graph_hotspots")
+    if isinstance(hotspots, list) and hotspots:
+        return [h for h in hotspots if isinstance(h, dict)]
+    nested = profile.get("front_graph_taxonomy") or profile.get("graph_taxonomy")
+    if isinstance(nested, dict):
+        for key in ("graph_hotspots", "candidate_sections", "hotspots"):
+            cand = nested.get(key)
+            if isinstance(cand, list) and cand:
+                return [h for h in cand if isinstance(h, dict)]
+    for key in ("candidate_sections", "hotspots"):
+        cand = profile.get(key)
+        if isinstance(cand, list) and cand:
+            return [h for h in cand if isinstance(h, dict)]
+    return []
+
+
 def top_section_summary(payload: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Return the top candidate section, or None when analysis is unavailable."""
-    profile = overview_profile(payload)
+    """Return the top graph candidate section, or None when analysis is unavailable."""
+    profile = graph_profile(payload)
     if profile is None:
         return None
-    sections = profile.get("candidate_sections", []) or []
+    sections = _graph_hotspots(profile)
     if not sections:
         return None
     top = sections[0]
-    region = top.get("region", {}) if isinstance(top, dict) else {}
-    numbers = region.get("measure_numbers", []) if isinstance(region, dict) else []
+    region = top.get("region") if isinstance(top.get("region"), dict) else {}
+    numbers = top.get("measure_numbers")
+    if not isinstance(numbers, list):
+        numbers = region.get("measure_numbers") if isinstance(region, dict) else []
+    score = top.get("score")
+    if not isinstance(score, (int, float)):
+        score = top.get("score_value")
+    start_offset = top.get("start_offset")
+    if start_offset is None and isinstance(region, dict):
+        start_offset = region.get("start_offset")
+    end_offset = top.get("end_offset")
+    if end_offset is None and isinstance(region, dict):
+        end_offset = region.get("end_offset")
     return {
         "rank": top.get("rank") if isinstance(top, dict) else None,
-        "score": top.get("score") if isinstance(top, dict) else None,
+        "score": score,
         "measure_numbers": list(numbers) if isinstance(numbers, list) else [],
-        "start_offset": region.get("start_offset") if isinstance(region, dict) else None,
-        "end_offset": region.get("end_offset") if isinstance(region, dict) else None,
+        "start_offset": start_offset,
+        "end_offset": end_offset,
+        "source": "front_graph_taxonomy.graph_hotspots",
     }
 
 

@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Practice Object bubbles — visual draft</title>
+<style>
+  :root {
+    --paper: #f7f5f0;
+    --ink: #26313a;
+    --muted: #6b7780;
+    --line: #ded9cf;
+    --card: #fffdfa;
+    --bass: #0f766e;
+    --melody: #c2740a;
+    --sixteenth: #6d4bd0;
+    --final: #c03a63;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.45;
+  }
+
+  .topbar {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+    padding: 22px 34px 18px;
+    border-bottom: 1px solid var(--line);
+    background: #fffdf8;
+  }
+
+  .eyebrow {
+    font-size: 11px;
+    letter-spacing: .14em;
+    font-weight: 700;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+
+  h1 { margin: 4px 0 2px; font-size: 23px; letter-spacing: -.01em; }
+  .subtitle { margin: 0; font-size: 13px; color: var(--muted); }
+
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+  .badge {
+    display: inline-block;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .03em;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    background: #fff;
+    white-space: nowrap;
+  }
+
+  .badge-mock {
+    border-color: #e4c98f;
+    background: #fdf3dc;
+    color: #8a5a00;
+  }
+
+  main { max-width: 1400px; margin: 0 auto; padding: 20px 34px 44px; }
+
+  .hint {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--muted);
+    margin-bottom: 16px;
+  }
+
+  .hint strong { color: var(--ink); }
+
+  button { font-family: inherit; }
+
+  .reset {
+    margin-left: auto;
+    border: 1px solid var(--line);
+    background: #fff;
+    color: var(--ink);
+    border-radius: 999px;
+    padding: 7px 14px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .reset:hover { border-color: #b8b0a2; background: #faf8f3; }
+  .reset:focus-visible, .bubble:focus-visible, .focus-chip:focus-visible {
+    outline: 3px solid #93c5fd; outline-offset: 2px;
+  }
+
+  .stage {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) minmax(620px, 3.1fr) minmax(220px, 1fr);
+    gap: 26px;
+    align-items: center;
+  }
+
+  .bubble-col { display: flex; flex-direction: column; gap: 18px; z-index: 2; }
+
+  .bubble {
+    --c: #888;
+    --soft: #eee;
+    position: relative;
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 14px 15px 13px 46px;
+    border: 1.5px solid var(--c);
+    border-radius: 20px 20px 20px 6px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: 0 2px 0 rgba(0,0,0,.03), 0 8px 18px rgba(38,49,58,.05);
+    cursor: pointer;
+    transition: transform .14s ease, box-shadow .14s ease, background .14s ease;
+  }
+
+  .bubble:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(38,49,58,.12); }
+  .bubble.is-selected { background: var(--soft); box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 18%, transparent), 0 10px 22px rgba(38,49,58,.1); }
+  .bubble.is-selected::after {
+    content: "✓";
+    position: absolute; top: 10px; right: 12px;
+    color: var(--c); font-weight: 800; font-size: 15px;
+  }
+
+  .bubble-num {
+    position: absolute; left: 12px; top: 13px;
+    width: 25px; height: 25px; border-radius: 50%;
+    background: var(--c); color: #fff;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 800;
+  }
+
+  .bubble-kicker {
+    font-size: 10px; font-weight: 800; letter-spacing: .1em;
+    text-transform: uppercase; color: var(--c); margin-bottom: 2px;
+  }
+
+  .bubble-name { font-size: 16px; font-weight: 750; line-height: 1.2; letter-spacing: -.01em; }
+  .bubble-blurb { font-size: 12px; color: var(--muted); margin-top: 5px; }
+
+  .focus-area {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    margin-top: 10px; padding-top: 9px;
+    border-top: 1px dashed color-mix(in srgb, var(--c) 40%, transparent);
+  }
+
+  .focus-area-label {
+    width: 100%; font-size: 10px; font-weight: 700;
+    color: var(--muted); letter-spacing: .04em;
+  }
+
+  .focus-chip {
+    border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
+    background: #fff; color: var(--c);
+    border-radius: 999px; padding: 3px 9px;
+    font-size: 11px; font-weight: 700; cursor: pointer;
+  }
+
+  .focus-chip.is-active { background: var(--c); color: #fff; }
+
+  .score-wrap { z-index: 1; min-width: 0; }
+
+  .score-card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 12px 14px 10px;
+    box-shadow: 0 12px 30px rgba(38,49,58,.09);
+  }
+
+  .score-heading {
+    display: flex; justify-content: space-between; align-items: baseline;
+    gap: 10px; margin-bottom: 8px;
+    font-size: 11px; font-weight: 700; color: var(--muted);
+    letter-spacing: .04em;
+  }
+
+  .score-canvas { position: relative; width: 100%; line-height: 0; user-select: none; }
+  .score-canvas img { width: 100%; height: auto; display: block; }
+
+  .region {
+    position: absolute;
+    border: 2px solid var(--c);
+    background: color-mix(in srgb, var(--c) 15%, transparent);
+    border-radius: 8px;
+    opacity: .17;
+    transition: opacity .14s ease, background .14s ease;
+    pointer-events: none;
+  }
+
+  .region.is-hovered { opacity: .45; }
+  .region.is-active { opacity: 1; background: color-mix(in srgb, var(--c) 19%, transparent); }
+
+  .region-dot {
+    position: absolute; left: -9px; top: -10px;
+    width: 20px; height: 20px; border-radius: 50%;
+    background: var(--c); color: #fff;
+    font-size: 11px; font-weight: 800; line-height: 20px; text-align: center;
+    opacity: .65;
+  }
+
+  .region.is-active .region-dot { opacity: 1; }
+
+  .focus-region {
+    position: absolute;
+    border: 3px dashed var(--c);
+    background: color-mix(in srgb, var(--c) 26%, transparent);
+    border-radius: 8px;
+    pointer-events: none;
+  }
+
+  .focus-region span {
+    position: absolute; left: 4px; bottom: 4px;
+    background: var(--c); color: #fff;
+    font-size: 10px; font-weight: 700; line-height: 1;
+    padding: 3px 6px; border-radius: 5px;
+  }
+
+  .legend {
+    display: flex; flex-wrap: wrap; gap: 12px;
+    margin-top: 9px; font-size: 11px; color: var(--muted);
+  }
+
+  .legend i {
+    display: inline-block; width: 9px; height: 9px;
+    border-radius: 50%; margin-right: 5px; vertical-align: middle;
+  }
+
+  .connectors { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; overflow: visible; }
+
+  .tray {
+    margin-top: 24px;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: #fffdf8;
+    padding: 14px 18px 16px;
+  }
+
+  .tray-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+  .tray-head h2 { font-size: 14px; margin: 0; }
+  #selectionSummary { font-size: 12px; color: var(--muted); }
+
+  .selection-cards { display: flex; flex-wrap: wrap; gap: 10px; min-height: 44px; }
+
+  .selection-empty { font-size: 13px; color: var(--muted); font-style: italic; }
+
+  .sel-card {
+    --c: #888;
+    display: flex; gap: 10px; align-items: flex-start;
+    border: 1px solid color-mix(in srgb, var(--c) 40%, transparent);
+    background: color-mix(in srgb, var(--c) 8%, #fff);
+    border-radius: 11px; padding: 9px 12px; max-width: 320px;
+  }
+
+  .sel-swatch { width: 11px; height: 11px; border-radius: 50%; background: var(--c); margin-top: 4px; flex: none; }
+  .sel-name { font-size: 13px; font-weight: 750; }
+  .sel-detail { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .sel-focus { font-size: 11px; font-weight: 700; color: var(--c); margin-top: 3px; }
+
+  .overlap-note {
+    margin-top: 10px; padding: 8px 11px;
+    border-left: 3px solid #c03a63;
+    background: #fdf1f5; color: #7d2743;
+    font-size: 12px; border-radius: 0 7px 7px 0;
+  }
+
+  footer {
+    max-width: 1400px; margin: 0 auto; padding: 0 34px 32px;
+    font-size: 11px; color: var(--muted);
+  }
+
+  footer code {
+    background: #ece9e1; padding: 1px 5px; border-radius: 4px;
+    font-size: 11px;
+  }
+
+  @media (max-width: 1080px) {
+    .stage { grid-template-columns: 1fr; gap: 18px; }
+    .bubble-col { flex-direction: row; flex-wrap: wrap; }
+    .bubble-col .bubble { flex: 1 1 240px; }
+    .connectors { display: none; }
+    .score-wrap { order: -1; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div>
+    <div class="eyebrow">Gradus · Practice Lab concept draft</div>
+    <h1>Practice Objects around the score</h1>
+    <p class="subtitle">River Flows in You (Yiruma) · mm. 42–45 · OK00181</p>
+  </div>
+  <div class="badges">
+    <span class="badge badge-mock">Hand-authored grouping · mock</span>
+    <span class="badge">Not automatically detected</span>
+  </div>
+</header>
+
+<main>
+  <div class="hint">
+    <span><strong>Click a bubble</strong> to select · click again to clear · select several to combine.</span>
+    <button class="reset" id="resetBtn" type="button">Clear selection</button>
+  </div>
+
+  <section class="stage" id="stage">
+    <div class="bubble-col" id="colLeft"></div>
+
+    <div class="score-wrap">
+      <div class="score-card">
+        <div class="score-heading">
+          <span>Selected passage · mm. 42–45</span>
+          <span id="regionCount">0 of 4 regions active</span>
+        </div>
+        <div class="score-canvas" id="scoreCanvas">
+          <img id="scoreImage"
+               src="../runs/oktav_practice_object_review_2026-11-22_batch2/random_OK00181_i042-045.png"
+               alt="Engraved piano score, measures 42 to 45, with right-hand melody and bass line"
+               draggable="false">
+        </div>
+        <div class="legend" id="legend"></div>
+      </div>
+    </div>
+
+    <div class="bubble-col" id="colRight"></div>
+    <svg class="connectors" id="connectors" aria-hidden="true"></svg>
+  </section>
+
+  <section class="tray" aria-live="polite">
+    <div class="tray-head">
+      <h2>Selected focus</h2>
+      <span id="selectionSummary">Nothing selected</span>
+    </div>
+    <div class="selection-cards" id="selectionCards"></div>
+    <div class="overlap-note" id="overlapNote" hidden></div>
+  </section>
+</main>
+
+<footer>
+  <strong>Draft data note.</strong> The four bubble names and groupings are the owner's
+  hand-authored reading recorded in <code>docs/assistant_demo_practice_object_review.md</code>.
+  The score image is an existing review rendering (Verovio engraving of the OK00181 excerpt).
+  Highlight boxes, focus spots, explanations and connector lines are approximate mockup
+  presentation data — they are not detection results and do not carry source note IDs.
+  The review notes flag a non-GUI conversion pipeline for some review PNGs; this image
+  is used only as a visual backdrop, not to settle note boundaries.
+</footer>
+
+<script>
+"use strict";
+
+// Small, explicit view model. Groupings are hand-authored owner readings, not analysis output.
+// Percent coordinates are approximate regions on the review score image (mockup data).
+const BUBBLES = [
+  {
+    id: "bass",
+    number: 1,
+    column: "left",
+    name: "Complete bass line",
+    kicker: "Left hand · mm. 42–45",
+    blurb: "One continuous line under the whole passage.",
+    detail: "The left-hand note in each bar carries the harmony. Treat the four bars as one shape from the first low note to the last.",
+    color: "#0f766e",
+    soft: "#e9f5f2",
+    region: { left: 11.5, top: 57, width: 85.5, height: 32 },
+    anchor: { left: 26, top: 70 },
+    focuses: [
+      { id: "bass-early", label: "mm. 42–43", region: { left: 11.5, top: 57, width: 29.7, height: 32 } },
+      { id: "bass-late", label: "mm. 44–45", region: { left: 41.3, top: 57, width: 55.7, height: 32 } }
+    ]
+  },
+  {
+    id: "melody",
+    number: 2,
+    column: "left",
+    name: "Right-hand melody",
+    kicker: "m. 42 · E–F–G–E–D",
+    blurb: "The opening five-note idea in the treble staff.",
+    detail: "Learn the first bar's melody as one rising-then-falling shape before putting the bass underneath it.",
+    color: "#c2740a",
+    soft: "#fdf1dd",
+    region: { left: 12.4, top: 12.5, width: 28.8, height: 30.5 },
+    anchor: { left: 24, top: 26 }
+  },
+  {
+    id: "sixteenths",
+    number: 3,
+    column: "right",
+    name: "Sixteenth-note section",
+    kicker: "Right hand · mm. 43–44",
+    blurb: "The faster middle passage of short note groups.",
+    detail: "Keep the small groups even and the notes clear. Practise the two middle bars as one connected section.",
+    color: "#6d4bd0",
+    soft: "#f0ebfb",
+    region: { left: 41.3, top: 12.5, width: 36.8, height: 30.5 },
+    anchor: { left: 59, top: 26 },
+    focuses: [
+      { id: "sixteenths-43", label: "m. 43", region: { left: 41.3, top: 12.5, width: 19.8, height: 30.5 } },
+      { id: "sixteenths-44", label: "m. 44", region: { left: 61.2, top: 12.5, width: 16.9, height: 30.5 } }
+    ]
+  },
+  {
+    id: "final",
+    number: 4,
+    column: "right",
+    name: "Final measure",
+    kicker: "Right hand · m. 45",
+    blurb: "The closing bar, after the sixteenth-note section.",
+    detail: "A short beamed figure settles onto a longer note — the local ending of the right-hand line.",
+    color: "#c03a63",
+    soft: "#fbeaf0",
+    region: { left: 78.2, top: 12.5, width: 18.7, height: 30.5 },
+    anchor: { left: 88, top: 26 }
+  }
+];
+
+const byId = Object.fromEntries(BUBBLES.map(b => [b.id, b]));
+const selected = new Set();
+const activeFocus = new Map();
+
+const els = {
+  stage: document.getElementById("stage"),
+  canvas: document.getElementById("scoreCanvas"),
+  image: document.getElementById("scoreImage"),
+  left: document.getElementById("colLeft"),
+  right: document.getElementById("colRight"),
+  connectors: document.getElementById("connectors"),
+  legend: document.getElementById("legend"),
+  regionCount: document.getElementById("regionCount"),
+  summary: document.getElementById("selectionSummary"),
+  cards: document.getElementById("selectionCards"),
+  overlap: document.getElementById("overlapNote"),
+  reset: document.getElementById("resetBtn")
+};
+
+function pctStyle(rect) {
+  return `left:${rect.left}%;top:${rect.top}%;width:${rect.width}%;height:${rect.height}%;`;
+}
+
+function buildUI() {
+  for (const b of BUBBLES) {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.dataset.id = b.id;
+    bubble.style.setProperty("--c", b.color);
+    bubble.style.setProperty("--soft", b.soft);
+    bubble.setAttribute("role", "button");
+    bubble.tabIndex = 0;
+    bubble.setAttribute("aria-pressed", "false");
+    bubble.innerHTML =
+      `<span class="bubble-num">${b.number}</span>` +
+      `<div class="bubble-kicker">${b.kicker}</div>` +
+      `<div class="bubble-name">${b.name}</div>` +
+      `<div class="bubble-blurb">${b.blurb}</div>` +
+      (b.focuses ? `<div class="focus-area"><span class="focus-area-label">Smaller focus spots (mock)</span>` +
+        b.focuses.map(f => `<button type="button" class="focus-chip" data-parent="${b.id}" data-focus="${f.id}">${f.label}</button>`).join("") +
+        `</div>` : "");
+
+    bubble.addEventListener("click", (e) => {
+      const chip = e.target.closest(".focus-chip");
+      if (chip) { e.stopPropagation(); toggleFocus(chip.dataset.parent, chip.dataset.focus); return; }
+      toggleBubble(b.id);
+    });
+    bubble.addEventListener("mouseenter", () => setHover(b.id, true));
+    bubble.addEventListener("mouseleave", () => setHover(b.id, false));
+    bubble.addEventListener("keydown", (e) => {
+      if (e.target.closest(".focus-chip")) return;
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleBubble(b.id); }
+    });
+
+    (b.column === "left" ? els.left : els.right).appendChild(bubble);
+
+    const region = document.createElement("div");
+    region.className = "region";
+    region.dataset.id = b.id;
+    region.style.setProperty("--c", b.color);
+    region.style.cssText += pctStyle(b.region);
+    region.innerHTML = `<span class="region-dot">${b.number}</span>`;
+    els.canvas.appendChild(region);
+
+    const legendItem = document.createElement("span");
+    legendItem.innerHTML = `<i style="background:${b.color}"></i>${b.number} ${b.name.replace("Complete ", "").replace("Right-hand ", "R.H. ")}`;
+    els.legend.appendChild(legendItem);
+  }
+  els.reset.addEventListener("click", () => { selected.clear(); activeFocus.clear(); render(); });
+}
+
+function toggleBubble(id) {
+  if (selected.has(id)) { selected.delete(id); activeFocus.delete(id); }
+  else { selected.add(id); }
+  render();
+}
+
+function toggleFocus(parentId, focusId) {
+  if (!selected.has(parentId)) selected.add(parentId);
+  if (activeFocus.get(parentId) === focusId) activeFocus.delete(parentId);
+  else activeFocus.set(parentId, focusId);
+  render();
+}
+
+function setHover(id, on) {
+  const region = els.canvas.querySelector(`.region[data-id="${id}"]`);
+  if (region) region.classList.toggle("is-hovered", on && !selected.has(id));
+  drawConnectors();
+}
+
+function drawFocusRegions() {
+  els.canvas.querySelectorAll(".focus-region").forEach(n => n.remove());
+  for (const [parentId, focusId] of activeFocus) {
+    const b = byId[parentId];
+    const f = (b.focuses || []).find(x => x.id === focusId);
+    if (!f) continue;
+    const node = document.createElement("div");
+    node.className = "focus-region";
+    node.style.setProperty("--c", b.color);
+    node.style.cssText += pctStyle(f.region);
+    node.innerHTML = `<span>${f.label}</span>`;
+    els.canvas.appendChild(node);
+  }
+}
+
+function render() {
+  document.querySelectorAll(".bubble").forEach(node => {
+    const id = node.dataset.id;
+    const on = selected.has(id);
+    node.classList.toggle("is-selected", on);
+    node.setAttribute("aria-pressed", String(on));
+    node.querySelectorAll(".focus-chip").forEach(chip => {
+      chip.classList.toggle("is-active", activeFocus.get(id) === chip.dataset.focus);
+    });
+  });
+
+  els.canvas.querySelectorAll(".region").forEach(node => {
+    node.classList.toggle("is-active", selected.has(node.dataset.id));
+  });
+
+  drawFocusRegions();
+
+  els.regionCount.textContent = `${selected.size} of ${BUBBLES.length} regions active`;
+  els.summary.textContent = selected.size === 0 ? "Nothing selected"
+    : selected.size === 1 ? "1 object selected" : `${selected.size} objects selected — combined view`;
+
+  if (selected.size === 0) {
+    els.cards.innerHTML = `<span class="selection-empty">Click a bubble to see its practice focus here.</span>`;
+  } else {
+    els.cards.innerHTML = BUBBLES.filter(b => selected.has(b.id)).map(b => {
+      const f = (b.focuses || []).find(x => x.id === activeFocus.get(b.id));
+      return `<div class="sel-card" style="--c:${b.color}">` +
+        `<span class="sel-swatch"></span><div>` +
+        `<div class="sel-name">${b.number}. ${b.name}</div>` +
+        `<div class="sel-detail">${b.detail}</div>` +
+        (f ? `<div class="sel-focus">Focus spot: ${f.label}</div>` : "") +
+        `</div></div>`;
+    }).join("");
+  }
+
+  if (selected.has("bass") && selected.has("final")) {
+    els.overlap.hidden = false;
+    els.overlap.textContent = "Combined selection: the bass line runs under the final measure, so those two regions overlap in m. 45. Both colors stay visible — one continuous line plus one local moment.";
+  } else {
+    els.overlap.hidden = true;
+  }
+
+  drawConnectors();
+}
+
+function drawConnectors() {
+  const svg = els.connectors;
+  svg.innerHTML = "";
+  if (window.matchMedia("(max-width: 1080px)").matches) return;
+
+  const stageRect = els.stage.getBoundingClientRect();
+  svg.setAttribute("viewBox", `0 0 ${stageRect.width} ${stageRect.height}`);
+
+  const canvasRect = els.canvas.getBoundingClientRect();
+  for (const b of BUBBLES) {
+    const bubble = document.querySelector(`.bubble[data-id="${b.id}"]`);
+    const bRect = bubble.getBoundingClientRect();
+
+    const fromX = (b.column === "left" ? bRect.right : bRect.left) - stageRect.left;
+    const fromY = bRect.top + bRect.height / 2 - stageRect.top;
+    const toX = canvasRect.left - stageRect.left + (b.anchor.left / 100) * canvasRect.width;
+    const toY = canvasRect.top - stageRect.top + (b.anchor.top / 100) * canvasRect.height;
+
+    const midX = (fromX + toX) / 2;
+    const active = selected.has(b.id);
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", `M ${fromX} ${fromY} C ${midX} ${fromY}, ${midX} ${toY}, ${toX} ${toY}`);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", b.color);
+    path.setAttribute("stroke-width", active ? "2.4" : "1.4");
+    path.setAttribute("stroke-opacity", active ? "0.85" : "0.25");
+    path.setAttribute("stroke-dasharray", active ? "none" : "4 5");
+    svg.appendChild(path);
+
+    const dot = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    dot.setAttribute("cx", toX);
+    dot.setAttribute("cy", toY);
+    dot.setAttribute("r", active ? "4.5" : "3");
+    dot.setAttribute("fill", b.color);
+    dot.setAttribute("fill-opacity", active ? "0.95" : "0.4");
+    svg.appendChild(dot);
+  }
+}
+
+buildUI();
+render();
+window.addEventListener("resize", drawConnectors);
+window.addEventListener("load", drawConnectors);
+if (window.ResizeObserver) new ResizeObserver(drawConnectors).observe(els.stage);
+</script>
+</body>
+</html>

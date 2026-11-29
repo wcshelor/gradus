@@ -46,7 +46,6 @@ def test_default_profile_uses_nine_aspects_first():
     payload = result.to_json_payload()
     assert [p["profile_id"] for p in payload["analysis_profiles"]] == [
         "difficulty_aspects",
-        "difficulty_overview",
     ]
     assert payload["analysis_profiles"][0]["schema_version"] == "difficulty_aspects.v1"
 

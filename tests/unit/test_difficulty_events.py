@@ -112,7 +112,7 @@ def test_pipeline_events_do_not_mutate_scores():
     p = pathlib.Path(__file__).resolve().parents[2] / "tests/fixtures/difficulty_events/debussy_arabesque_34_37.musicxml"
     if p.exists():
         fixture = p
-    result = analyze_score(str(fixture), explain_events=True)
+    result = analyze_score(str(fixture), profile_ids=("difficulty_overview",), explain_events=True)
     payload = result.to_json_payload()
     overview = next(p for p in payload["analysis_profiles"] if p["profile_id"] == "difficulty_overview")
     ev_payload = overview.get("difficulty_events")

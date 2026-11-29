@@ -294,7 +294,7 @@ def build_debug_attribution_payload(
     # Use analyze_score to get score IR and verify parsing, but also rebuild profile for accurate attribution
     # analyze_score loads file; if path does not exist, it will raise.
     try:
-        analysis_result = analyze_score(str(score_path), profile_ids=("difficulty_aspects", "difficulty_overview"), overview_options=overview_options)
+        analysis_result = analyze_score(str(score_path), profile_ids=("difficulty_aspects",), overview_options=overview_options)
         score = analysis_result.extraction.score
     except Exception as exc:
         raise ValueError(f"failed to load/analyze score {score_path!r}: {exc}") from exc

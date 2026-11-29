@@ -33,10 +33,31 @@ articulation precision, repeated attacks, and finger-pattern complexity.
 
 Includes:
 
+- sustained, hand-specific short-note streams: a bounded score combines attack
+  count, rate and continuity; a capped bonus reflects pitch range and mean
+  successive interval. The stronger hand anchors the window's dexterity line.
+  This is score evidence, not inferred fingering or physical motion.
 - dense attacks or notes that create finger activity
 - short durations and fast passagework proxies
 - articulation density and articulation-specific note ratios
 - black-key signals when they affect fingering
+
+The passagework detector uses tie-collapsed attacks of eighth-note length or
+shorter within each hand. Simultaneous short-note chords break a stream; a gap
+greater than one quarter note separates streams. A candidate needs at least six
+attacks. For each stream, with `n` attacks, length `L` quarters, window length
+`W`, pitch range `R` semitones, and mean absolute successive interval `I`:
+
+`activity = min(1,n/12) × min(1,(n/L)/2.5)`;
+`continuity = min(1,(L/W)/0.7)`;
+`travel = 0.7 min(1,R/24) + 0.3 min(1,I/6)`;
+`demand = activity × continuity × (0.72 + 0.28 travel)`.
+
+The maximum run in either hand supplies the bounded feature value. The graph
+uses `max(baseline, 0.25 baseline + 0.75 demand)` for Finger Dexterity, where
+`baseline` is its previous weighted feature mean. The graph payload retains the
+run's exact onset and end, hand, score, pitch range, and logical note IDs for
+each window. These are provisional design constants, not calibrated grades.
 
 Does not include:
 

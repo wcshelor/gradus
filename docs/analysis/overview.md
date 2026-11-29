@@ -61,11 +61,16 @@ The command prints a readable overview and writes:
 
 Supported inputs: `.musicxml`, `.xml`, and `.mxl`.
 
-Defaults use overlapping two-measure windows with stride one. Scores with a
-single or constant window still show raw demands but have no distinct local
-peak. The five reviewed overview factors cover onset density, pitch
+The learner-facing dashboard uses one printed measure per sample with stride
+one. Measure-local counts exclude contextual notes; movement features may use
+the immediate preceding attack within two beats to describe the transition
+into the measure. Scores with a single or constant window still show raw
+demands but have no distinct local peak. The five reviewed overview factors cover onset density, pitch
 transitions, simultaneous spans, hand timing mismatch, and accidentals.
-All existing raw descriptors remain in the extraction output.
+All existing raw descriptors remain in the extraction output. A selectable
+measure audit with explicit boundary attribution is documented in
+[measure_audit.md](measure_audit.md). Wider overlapping windows remain
+available as comparison views.
 
 The main Gradus vocabulary is the 9-aspect difficulty taxonomy documented in
 [difficulty_aspect_taxonomy.md](difficulty_aspect_taxonomy.md). The default
@@ -101,10 +106,12 @@ payload = result.to_json_payload()
 ```
 
 `extract_score` retains the existing direct descriptor contract.
-`analyze_score` now defaults to `difficulty_aspects` plus
-`difficulty_overview`, with the 9-aspect profile first. Request
-`profile_ids=("difficulty_overview",)` for only the older 5-factor overview, or
-`profile_ids=("scoreanalyzer_reference",)` to reproduce the legacy analysis.
+`analyze_score` now defaults to `difficulty_aspects` only. The six
+front-facing graph dimensions in `front_graph_taxonomy` drive the visible graph;
+the nine aspects are descriptive backend groupings. Request
+`profile_ids=("difficulty_overview",)` only for the deprecated/legacy 5-factor
+overview, or `profile_ids=("scoreanalyzer_reference",)` to reproduce the legacy
+analysis.
 `AnalysisResult.to_gradus_payload()` builds the opt-in
 `gradus.practice_payload.v1` payload for practice cards, hotspots, routines,
 feedback-derived recommendations, and learner-visible demand labels.

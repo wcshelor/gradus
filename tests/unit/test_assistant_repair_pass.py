@@ -76,7 +76,7 @@ def test_idempotency_new_after_delete():
     reg = ScoreRegistry()
     score = fixture_clean_two_measures()
     rev = reg.register(score)
-    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store)
+    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp = ToolDispatcher(ctx)
     args = {"kind": "preference", "verbatim_text": "Remember I like short sessions", "normalized_value": "short", "source_message_id": "m1", "idempotency_key": "k1", "persistence": "durable"}
     r1 = disp.validate_and_execute("save_learner_record", args)

@@ -24,7 +24,6 @@ def test_cli_analyze_json_and_markdown(tmp_path: Path, monkeypatch, capsys) -> N
     json_payload = json.loads(capsys.readouterr().out)
     assert [p["profile_id"] for p in json_payload["analysis_profiles"]] == [
         "difficulty_aspects",
-        "difficulty_overview",
     ]
 
     monkeypatch.setattr(
@@ -157,10 +156,7 @@ def test_explicit_profile_replaces_default_and_output_files_match(tmp_path, monk
     saved = json.loads((tmp_path / "analysis.json").read_text())
     assert [p["profile_id"] for p in saved["analysis_profiles"]] == [
         "difficulty_aspects",
-        "difficulty_overview",
     ]
-    overview = next(p for p in saved["analysis_profiles"] if p["profile_id"] == "difficulty_overview")
-    assert overview["hand_mode"] == "right"
     assert (tmp_path / "analysis.html").is_file()
     assert (tmp_path / "analysis.csv").is_file()
 

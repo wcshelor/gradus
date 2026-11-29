@@ -432,6 +432,41 @@ def _markdown_html(markdown):
     return "\n".join(result)
 
 
+def render_canonical_html(payload):
+    """Self-contained HTML report for canonical difficulty_aspects analysis.
+
+    Uses the Markdown renderer (which includes the front-facing graph taxonomy)
+    so canonical analysis can be viewed without the deprecated overview profile.
+    """
+    from gradus.difficulty_analysis.markdown import render_markdown_report
+
+    profiles = payload.get("analysis_profiles", []) if isinstance(payload, dict) else []
+    profile_id = None
+    for prof in profiles if isinstance(profiles, list) else []:
+        if isinstance(prof, dict) and prof.get("profile_id") == "difficulty_aspects":
+            profile_id = "difficulty_aspects"
+            break
+    if profile_id is None and isinstance(profiles, list) and profiles:
+        first = profiles[0]
+        if isinstance(first, dict):
+            profile_id = first.get("profile_id")
+    try:
+        markdown = render_markdown_report(payload, profile_id=profile_id)
+    except Exception:
+        markdown = "# Difficulty Analysis\n"
+    body = _markdown_html(markdown)
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<title>Piano difficulty analysis</title>'
+        '<style>body{font:16px system-ui;margin:40px auto;padding:0 24px;max-width:1100px;color:#20303d}'
+        'table{border-collapse:collapse;width:100%;margin:20px 0;font-size:14px}'
+        'td,th{border-bottom:1px solid #d8e1e6;text-align:left;padding:10px}'
+        'p{line-height:1.6}.note{padding:8px 16px;border-left:3px solid #acd0d7}</style>'
+        f'</head><body>{body}</body></html>'
+    )
+
+
 def write_analysis_outputs(payload, out_dir, *, stem="analysis", write_csv=True):
     output = Path(out_dir)
     output.mkdir(parents=True, exist_ok=True)
@@ -444,13 +479,16 @@ def write_analysis_outputs(payload, out_dir, *, stem="analysis", write_csv=True)
     from gradus.difficulty_analysis.markdown import render_markdown_report
     save("md", render_markdown_report(payload))
     profile = next((p for p in payload["analysis_profiles"] if p["profile_id"] == "difficulty_overview"), None)
-    if profile:
+    if profile is None:
+        profile = next((p for p in payload["analysis_profiles"] if p["profile_id"] == "difficulty_aspects"), None)
+
+    if profile is not None and profile.get("profile_id") == "difficulty_overview":
         save("html", render_html(payload, profile))
         if write_csv:
             rows = []
-            for hand, view in [(profile["hand_mode"], profile), *profile["hand_views"].items()]:
-                for feature_id, series in view["series"].items():
-                    for i, region in enumerate(view["regions"]):
+            for hand, view in [(profile["hand_mode"], profile), *profile.get("hand_views", {}).items()]:
+                for feature_id, series in view.get("series", {}).items():
+                    for i, region in enumerate(view.get("regions", [])):
                         rows.append({"hand": hand, "feature_id": feature_id,
                                      "window_index": region["window_index"],
                                      "measure_numbers": ",".join(region["measure_numbers"]),
@@ -461,6 +499,31 @@ def write_analysis_outputs(payload, out_dir, *, stem="analysis", write_csv=True)
             path = output / f"{stem}.csv"
             with path.open("w", newline="", encoding="utf-8") as handle:
                 writer = csv.DictWriter(handle, fieldnames=list(rows[0]) if rows else ["hand", "feature_id", "window_index", "raw_value"])
+                writer.writeheader()
+                writer.writerows(rows)
+            paths["csv"] = str(path)
+    elif profile is not None:
+        save("html", render_canonical_html(payload))
+        if write_csv:
+            hotspots = profile.get("graph_hotspots")
+            if not isinstance(hotspots, list):
+                hotspots = profile.get("hotspots") or profile.get("candidate_sections") or []
+            rows = []
+            for hs in hotspots if isinstance(hotspots, list) else []:
+                if not isinstance(hs, dict):
+                    continue
+                rows.append({
+                    "profile_id": "difficulty_aspects",
+                    "measure_start": hs.get("measure_start"),
+                    "measure_end": hs.get("measure_end"),
+                    "measure_numbers": ",".join(str(x) for x in (hs.get("measure_numbers") or [])),
+                    "window_index": hs.get("window_index"),
+                    "score": hs.get("score") if hs.get("score") is not None else hs.get("score_value"),
+                    "source": "front_graph_taxonomy.graph_hotspots",
+                })
+            path = output / f"{stem}.csv"
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=list(rows[0]) if rows else ["profile_id", "measure_start", "measure_end", "window_index", "score", "source"])
                 writer.writeheader()
                 writer.writerows(rows)
             paths["csv"] = str(path)

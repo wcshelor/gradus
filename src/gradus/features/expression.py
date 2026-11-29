@@ -6,6 +6,8 @@ performed velocity or phrasing beyond what is explicitly encoded in the score.
 
 from __future__ import annotations
 
+from fractions import Fraction
+
 from gradus.features.base import FeatureRecord
 from gradus.features._common import (
     feature_record,
@@ -179,6 +181,20 @@ def extract(score: ScoreIR) -> list[FeatureRecord]:
         for direction in score.directions
         if direction.kind == "wedge" and direction.value in {"crescendo", "diminuendo"}
     ]
+    active_crescendos = [
+        direction
+        for direction in score.directions
+        if direction.kind == "wedge"
+        and direction.value == "crescendo"
+        and direction.end is not None
+    ]
+    active_diminuendos = [
+        direction
+        for direction in score.directions
+        if direction.kind == "wedge"
+        and direction.value == "diminuendo"
+        and direction.end is not None
+    ]
     dynamic_levels = [level for level in (_primary_dynamic_level(direction) for direction in dynamic_marks) if level is not None]
     dynamic_ordinals = [value for value in (_DYNAMIC_LEVEL_ORDER.get(level) for level in dynamic_levels) if value is not None]
 
@@ -239,6 +255,60 @@ def extract(score: ScoreIR) -> list[FeatureRecord]:
             ),
         ]
     )
+
+    # Start-count features above remain point events. These coverage features
+    # describe the active span, so a hairpin contributes to every analysis
+    # window it overlaps rather than only the window containing its start.
+    if score.measures:
+        window_start = min(measure.start for measure in score.measures)
+        window_end = max(measure.end for measure in score.measures)
+        duration = window_end - window_start
+    else:
+        window_start = window_end = Fraction(0)
+        duration = Fraction(0)
+
+    for feature_id, active_wedges in (
+        ("expression.crescendo_coverage_ratio", active_crescendos),
+        ("expression.diminuendo_coverage_ratio", active_diminuendos),
+    ):
+        intervals = sorted(
+            (
+                max(window_start, direction.start),
+                min(window_end, direction.end),
+            )
+            for direction in active_wedges
+            if direction.start < window_end and direction.end > window_start
+        )
+        covered = Fraction(0)
+        merged_start = merged_end = None
+        for start, end in intervals:
+            if end <= start:
+                continue
+            if merged_start is None:
+                merged_start, merged_end = start, end
+            elif start <= merged_end:
+                merged_end = max(merged_end, end)
+            else:
+                covered += merged_end - merged_start
+                merged_start, merged_end = start, end
+        if merged_start is not None:
+            covered += merged_end - merged_start
+
+        record = feature_record(
+            feature_id,
+            value=float(covered / duration) if duration > 0 else 0.0,
+            units="fraction_of_window_under_wedge",
+            events=active_wedges or score.measures,
+            diagnostics=[
+                "active_wedge_ids=" + ",".join(direction.direction_id for direction in active_wedges)
+            ],
+        )
+        if score.measures:
+            record.source_span = {
+                "measure_start": min(measure.measure_index for measure in score.measures),
+                "measure_end": max(measure.measure_index for measure in score.measures),
+            }
+        records.append(record)
 
     return records
 

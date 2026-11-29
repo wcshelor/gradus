@@ -19,6 +19,7 @@ from gradus.normalize.schema import (
     OnsetGroupIR,
     RestEventIR,
     ScoreIR,
+    SourceFingeringIR,
     WrittenNoteIR,
 )
 
@@ -181,6 +182,7 @@ def _parse_document(document: MusicXMLDocument) -> _ParsedScore:
     )
 
     _parse_part(selected_part, score)
+    _resolve_wedge_spans(score.directions)
     logical_notes, tie_diagnostics = _collapse_ties_with_diagnostics(score.written_notes)
     score.diagnostics.extend(tie_diagnostics)
     score.logical_notes = logical_notes
@@ -188,6 +190,29 @@ def _parse_document(document: MusicXMLDocument) -> _ParsedScore:
     _assign_staff_hands(score)
     score.onset_groups = _build_onset_groups(score.logical_notes)
     return _ParsedScore(score, score.rests)
+
+
+def _resolve_wedge_spans(directions: list[DirectionIR]) -> None:
+    """Attach stop offsets to MusicXML crescendo/diminuendo wedge starts.
+
+    MusicXML represents a hairpin with separate start and stop directions.
+    Keeping the interval on the start direction lets downstream windowed
+    analysis recognize a wedge that began before the current window.
+    """
+
+    pending: dict[tuple[int | None, int | None], list[DirectionIR]] = {}
+    for direction in sorted(directions, key=lambda item: item.start):
+        if direction.kind != "wedge":
+            continue
+        key = (direction.staff, direction.number)
+        if direction.value in {"crescendo", "diminuendo"}:
+            pending.setdefault(key, []).append(direction)
+        elif direction.value == "stop":
+            starts = pending.get(key)
+            if starts:
+                start_direction = starts.pop()
+                if direction.start >= start_direction.start:
+                    start_direction.end = direction.start
 
 
 def _parse_part(part: ElementTree.Element, score: ScoreIR) -> None:
@@ -425,6 +450,7 @@ def _parse_written_note(
     tuplet_actual, tuplet_normal = _time_modification(child)
     tie_start, tie_stop = _tie_flags(child)
     arpeggiate, slur_start, slur_stop, phrase_start, phrase_stop, slur_start_nums, slur_stop_nums, slur_cont, phrase_start_nums, phrase_stop_nums = _notations_markings(child)
+    source_fingerings = _parse_source_fingerings(child, diagnostics, measure_index)
     midi = (octave + 1) * 12 + _PITCH_CLASS[step] + alter
 
     return WrittenNoteIR(
@@ -462,6 +488,7 @@ def _parse_written_note(
         beams=tuple((beam.get('number', '1'), (beam.text or '').strip())
                     for beam in child if beam.tag.rsplit('}', 1)[-1] == 'beam'),
         print_object=child.get('print-object', 'yes') != 'no',
+        source_fingerings=source_fingerings,
     )
 
 
@@ -983,6 +1010,109 @@ def _notations_markings(note: ElementTree.Element) -> tuple[bool, bool, bool, bo
             phrase_start_numbers.append(num)
             phrase_stop_numbers.append(num)
     return arpeggiate, slur_start, slur_stop, phrase_start, phrase_stop, tuple(slur_start_numbers), tuple(slur_stop_numbers), slur_cont, tuple(phrase_start_numbers), tuple(phrase_stop_numbers)
+
+
+def _yes_no(value: str | None) -> bool:
+    return str(value).strip().lower() == "yes" if value is not None else False
+
+
+def _parse_source_fingerings(
+    note: ElementTree.Element,
+    diagnostics: list[DiagnosticIR],
+    measure_index: int,
+) -> tuple[SourceFingeringIR, ...]:
+    """Parse printed fingering marks from a note's notation/technical elements.
+
+    Marks are preserved verbatim. Values that are not standard 1-5 piano
+    fingers are retained and diagnosed rather than discarded.
+    """
+    notations = _child(note, "notations")
+    if notations is None:
+        return ()
+
+    marks: list[SourceFingeringIR] = []
+    technical_elements = _children(notations, "technical")
+    # Also tolerate fingering directly under notations for robustness.
+    direct_fingerings = _children(notations, "fingering")
+    for technical in technical_elements:
+        for fingering in _children(technical, "fingering"):
+            _append_source_fingering(marks, fingering, diagnostics, measure_index)
+    for fingering in direct_fingerings:
+        _append_source_fingering(marks, fingering, diagnostics, measure_index)
+    return tuple(marks)
+
+
+def _append_source_fingering(
+    marks: list[SourceFingeringIR],
+    fingering: ElementTree.Element,
+    diagnostics: list[DiagnosticIR],
+    measure_index: int,
+) -> None:
+    raw_text = fingering.text
+    value_text = raw_text.strip() if raw_text is not None else ""
+    parsed_finger: int | None = None
+    diagnostic: str | None = None
+    if value_text == "":
+        diagnostic = "empty_fingering"
+    elif value_text in {"1", "2", "3", "4", "5"}:
+        parsed_finger = int(value_text)
+    else:
+        diagnostic = "uninterpretable_fingering"
+
+    if diagnostic is not None:
+        diagnostics.append(
+            DiagnosticIR(
+                code=diagnostic,
+                severity="warning",
+                message=f"Printed fingering {value_text!r} could not be interpreted as a standard piano finger.",
+                measure_start=measure_index,
+                measure_end=measure_index,
+            )
+        )
+
+    # Preserve any print-style attributes not given explicit fields.
+    known = {
+        "alternate",
+        "substitution",
+        "placement",
+        "default-x",
+        "default-y",
+        "relative-x",
+        "relative-y",
+        "font-family",
+        "font-size",
+        "font-style",
+        "font-weight",
+        "color",
+    }
+    extra = {
+        key: value
+        for key, value in fingering.attrib.items()
+        if key not in known
+    }
+    # Strip namespace from attribute keys for stable storage.
+    extra = {key.rsplit("}", 1)[-1]: value for key, value in extra.items() if key.rsplit("}", 1)[-1] not in known}
+
+    marks.append(
+        SourceFingeringIR(
+            value_text=value_text,
+            parsed_finger=parsed_finger,
+            alternate=_yes_no(fingering.get("alternate")),
+            substitution=_yes_no(fingering.get("substitution")),
+            placement=fingering.get("placement"),
+            default_x=fingering.get("default-x"),
+            default_y=fingering.get("default-y"),
+            relative_x=fingering.get("relative-x"),
+            relative_y=fingering.get("relative-y"),
+            font_family=fingering.get("font-family"),
+            font_size=fingering.get("font-size"),
+            font_style=fingering.get("font-style"),
+            font_weight=fingering.get("font-weight"),
+            color=fingering.get("color"),
+            diagnostic=diagnostic,
+            extra=extra,
+        )
+    )
 
 
 def _format_time_signature(state: _ActiveState) -> str | None:

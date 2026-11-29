@@ -84,7 +84,9 @@ validation remain separate layers (see taxonomy doc).
 - articulated-note ratio
 - common articulation ratios such as staccato, accent, and tenuto
 - explicit dynamic-mark counts and changes
-- crescendo and diminuendo wedge counts
+- crescendo and diminuendo wedge starts and active-window coverage (paired
+  MusicXML start/stop directions; active direction IDs are retained as feature
+  diagnostics)
 
 ### Hand shape and hand position (Gradus experimental / Yan-adjacent)
 

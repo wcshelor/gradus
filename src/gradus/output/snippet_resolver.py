@@ -483,8 +483,8 @@ def enrich_payload_with_snippets(
     for profile in profiles:
         if not isinstance(profile, dict):
             continue
-        # difficulty_overview: candidate_sections
-        for key in ("candidate_sections", "hotspots", "aspect_hotspots"):
+        # canonical / legacy section lists
+        for key in ("candidate_sections", "hotspots", "aspect_hotspots", "graph_hotspots"):
             sections = profile.get(key)
             if isinstance(sections, list):
                 for sec in sections:
@@ -493,7 +493,19 @@ def enrich_payload_with_snippets(
                             sec, snippets_dir, source_score, renderer,
                             allow_render=allow_render, overwrite=overwrite,
                         )
-            # also difficulty_aspects hotspots
+        # nested front-facing graph taxonomy hotspot lists
+        for tg_key in ("front_graph_taxonomy", "graph_taxonomy"):
+            nested = profile.get(tg_key)
+            if isinstance(nested, dict):
+                for key in ("candidate_sections", "hotspots", "graph_hotspots"):
+                    sections = nested.get(key)
+                    if isinstance(sections, list):
+                        for sec in sections:
+                            if isinstance(sec, dict):
+                                enrich_hotspot_with_snippet(
+                                    sec, snippets_dir, source_score, renderer,
+                                    allow_render=allow_render, overwrite=overwrite,
+                                )
         # also handle hand_views for overview
         hand_views = profile.get("hand_views")
         if isinstance(hand_views, dict):

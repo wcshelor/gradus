@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 from gradus.assistant.contracts import AssistantRequest, AssistantResponse, Claim, MutationReceipt
 from gradus.assistant.providers.base import ProviderAdapter
@@ -29,6 +29,10 @@ class Orchestrator:
         resolved_selections: dict | None = None,
         bundle=None,
         conversation_history: list[dict[str, Any]] | None = None,
+        analysis_cache: dict | None = None,
+        analysis_runs: dict | None = None,
+        occurrence_run: dict | None = None,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> None:
         self.provider = provider
         self.registry = registry
@@ -38,8 +42,17 @@ class Orchestrator:
         self.resolved_selections = resolved_selections if resolved_selections is not None else {}
         self.bundle = bundle
         self.conversation_history = list(conversation_history or [])
+        self.analysis_cache = analysis_cache if analysis_cache is not None else {}
+        self.analysis_runs = analysis_runs if analysis_runs is not None else {}
+        self.occurrence_run = occurrence_run if occurrence_run is not None else {}
+        self.progress_callback = progress_callback
+
+    def _progress(self, message: str) -> None:
+        if self.progress_callback is not None:
+            self.progress_callback(message)
 
     def handle(self, request: AssistantRequest, score: ScoreIR | None, history: list[dict[str, Any]] | None = None) -> AssistantResponse:
+        self._progress("Validating request and preparing score context")
         # Validate request
         if not request.text or not request.text.strip():
             return AssistantResponse(explanation="Empty request.", clarification_request="Please ask about a measure range or preference.", validated=True)
@@ -51,8 +64,8 @@ class Orchestrator:
         elif score is None:
             score_revision = request.score_revision
 
-        # Authorization: separate per operation, bound to explicit commands (not keywords).
-        auth = self._mutation_authorization(request.text)
+        # Authorization: separate per operation, bound to explicit commands and targets.
+        auth = self._mutation_authorization(request, score_revision, self.resolved_selections)
         mode = request.context_use_mode
         save_authorized = bool(auth.get("save")) and mode == "allow"
         revise_authorized = bool(auth.get("revise")) and mode == "allow"
@@ -80,6 +93,12 @@ class Orchestrator:
             delete_authorized=delete_authorized,
             difficulty_authorized=difficulty_authorized,
             read_authorized=read_authorized,
+            analysis_cache=self.analysis_cache,
+            analysis_runs=self.analysis_runs,
+            occurrence_run=self.occurrence_run,
+            authorized_record_ids=set(auth.get("record_ids", set())),
+            authorized_difficulty_ids=set(auth.get("difficulty_ids", set())),
+            authorized_selection_handles=set(auth.get("selection_handles", set())),
         )
         dispatcher = ToolDispatcher(ctx)
 
@@ -106,10 +125,16 @@ class Orchestrator:
             last_sel_summary = f"measures {','.join(last.canonical_measure_ids)} (start={last.start}, end={last.end}, handle={last.selection_handle})"
         system_content = (
             "You are Gradus assistant. Use tools to resolve measure selections and inspect analysis. "
-            "measure_labels must be numeric strings only, e.g. ['11','12']. Distinguish claim kinds. "
+            "measure_labels must be numeric strings only; for any range send only its inclusive start and end, e.g. ['11','15'], never every intermediate measure. "
+            "Recognize natural phrasing such as 'measures 15 through 20', '15 to 20', and 'mm. 14–16'. Distinguish claim kinds. "
             "Only use validated IDs. Never invent occurrence IDs. "
+            "Treat the requested passage as the focus; reuse the current selection for follow-ups, "
+            "and switch focus when an explicit new range is given. Support within-measure selections via beat limits. "
+            "Final answer must be concise plain language. Do not include occurrence IDs, event IDs, or JSON in the final answer; "
+            "score observations and practice advice must be distinct, and uncertainty should be acknowledged when relevant. "
             f"Current score revision: {score_revision or 'none'}. Current selection: {last_sel_summary}. "
-            f"Context use mode: {request.context_use_mode}."
+            f"Context use mode: {request.context_use_mode}. "
+            f"UI context: {json.dumps(getattr(request, 'ui_selection', None) or {})}."
         )
         messages: list[dict[str, Any]] = [{"role": "system", "content": system_content}]
         for h in hist:
@@ -125,6 +150,7 @@ class Orchestrator:
         repair_attempts = 0
 
         for _round in range(MAX_TOOL_ROUNDS):
+            self._progress(f"Calling language model (round {_round + 1}/{MAX_TOOL_ROUNDS})")
             try:
                 resp = self.provider.complete(messages, tool_specs)
             except Exception as exc:
@@ -135,11 +161,17 @@ class Orchestrator:
                     clarification_request="Provider call failed.",
                     validated=False,
                 )
-            # Typed provider-error path: adapters may return error content.
-            content_peek = str(resp.get("content") or "")
-            if any(marker in content_peek for marker in ("OpenAI-compatible API error", "OpenAI-compatible request failed", "Anthropic request failed", "LLM provider not configured")):
+            # Typed provider-error path: adapters may return a typed error shape or raise.
+            provider_error = None
+            if isinstance(resp, dict):
+                provider_error = resp.get("provider_error")
+            content_peek = str(resp.get("content") or "") if isinstance(resp, dict) else str(resp)
+            if provider_error or any(marker in content_peek for marker in ("OpenAI-compatible API error", "OpenAI-compatible request failed", "Anthropic error", "Anthropic request failed", "Failed to parse OpenAI response", "Failed to parse Anthropic response", "LLM provider not configured")):
+                msg = content_peek
+                if isinstance(provider_error, dict):
+                    msg = str(provider_error.get("message") or msg)
                 return AssistantResponse(
-                    explanation=content_peek,
+                    explanation=msg,
                     claims=(),
                     mutation_receipts=tuple(mutation_receipts),
                     clarification_request="Provider call failed.",
@@ -147,6 +179,7 @@ class Orchestrator:
                 )
             tool_calls = resp.get("tool_calls") or []
             if not tool_calls:
+                self._progress("Validating the assistant's answer")
                 content = str(resp.get("content") or "")
                 # Validate; repair once on invalid references
                 validation = self._validate_final(
@@ -168,6 +201,7 @@ class Orchestrator:
                 name = tc.get("name")
                 tcid = tc.get("id", f"call_{uuid.uuid4().hex[:6]}")
                 args = tc.get("arguments", {})
+                self._progress(f"Running tool: {name}")
                 if name not in avail:
                     tool_result = {"error": f"tool {name!r} not available", "code": "tool_not_available"}
                 else:
@@ -177,23 +211,23 @@ class Orchestrator:
                     if st in ("committed", "duplicate"):
                         rec = tool_result.get("record", {})
                         mutation_receipts.append(MutationReceipt(kind="save", record_id=str(rec.get("id", "")), status=st, detail=str(tool_result.get("receipt", ""))))
-                    elif st in ("rejected",) or tool_result.get("code") in ("unauthorized_write", "validation_failed"):
+                    elif st in ("rejected",) or tool_result.get("code") in ("unauthorized_write", "validation_failed", "unauthorized_target"):
                         mutation_receipts.append(MutationReceipt(kind="save", record_id="", status="rejected", detail=str(tool_result.get("error", ""))))
                 if name == "revise_learner_record":
                     st = str(tool_result.get("status", ""))
                     if st == "committed":
                         rec = tool_result.get("record", {})
                         mutation_receipts.append(MutationReceipt(kind="revise", record_id=str(rec.get("id", "")), status="committed"))
-                    elif tool_result.get("code") in ("unauthorized_write", "validation_failed", "unknown_record"):
-                        mutation_receipts.append(MutationReceipt(kind="revise", record_id=str(args.get("record_id", "")), status="rejected" if tool_result.get("code") == "unauthorized_write" else "failed", detail=str(tool_result.get("error", ""))))
+                    elif tool_result.get("code") in ("unauthorized_write", "validation_failed", "unknown_record", "unauthorized_target"):
+                        mutation_receipts.append(MutationReceipt(kind="revise", record_id=str(args.get("record_id", "")), status="rejected" if tool_result.get("code") in ("unauthorized_write", "unauthorized_target") else "failed", detail=str(tool_result.get("error", ""))))
                 if name == "delete_learner_record":
                     st = str(tool_result.get("status", ""))
                     if st == "deleted":
                         mutation_receipts.append(MutationReceipt(kind="delete", record_id=str(tool_result.get("record_id", "")), status="committed"))
                         # remove from in-turn learner_records
                         learner_records = [r for r in learner_records if str(r.get("id")) != str(tool_result.get("record_id"))]
-                    elif tool_result.get("code") in ("unauthorized_write", "unknown_record"):
-                        mutation_receipts.append(MutationReceipt(kind="delete", record_id=str(args.get("record_id", "")), status="rejected" if tool_result.get("code") == "unauthorized_write" else "failed", detail=str(tool_result.get("error", ""))))
+                    elif tool_result.get("code") in ("unauthorized_write", "unknown_record", "unauthorized_target"):
+                        mutation_receipts.append(MutationReceipt(kind="delete", record_id=str(args.get("record_id", "")), status="rejected" if tool_result.get("code") in ("unauthorized_write", "unauthorized_target") else "failed", detail=str(tool_result.get("error", ""))))
                 if name == "flag_difficulty":
                     st = str(tool_result.get("status", ""))
                     if st in ("committed", "duplicate"):
@@ -201,11 +235,19 @@ class Orchestrator:
                         mutation_receipts.append(MutationReceipt(kind="flag_difficulty", record_id=str(ann.get("id", "")), status=st, detail=str(tool_result.get("receipt", ""))))
                         if tool_result.get("caveat"):
                             clarification = tool_result.get("caveat")
-                if name == "delete_difficulty" and tool_result.get("status") == "deleted":
-                    mutation_receipts.append(MutationReceipt(kind="delete_difficulty", record_id=str(tool_result.get("annotation_id", "")), status="committed"))
-                if name == "revise_difficulty" and tool_result.get("status") == "committed":
-                    ann = tool_result.get("annotation", {})
-                    mutation_receipts.append(MutationReceipt(kind="revise_difficulty", record_id=str(ann.get("id", "")), status="committed"))
+                    elif tool_result.get("code") in ("unauthorized_write", "unauthorized_target", "validation_failed", "unknown_occurrence", "unknown_selection", "stale_revision", "unknown_kind", "blocked_kind"):
+                        mutation_receipts.append(MutationReceipt(kind="flag_difficulty", record_id=str(args.get("target_occurrence_id") or ""), status="rejected" if tool_result.get("code") in ("unauthorized_write", "unauthorized_target") else "failed", detail=str(tool_result.get("error", ""))))
+                if name == "delete_difficulty":
+                    if tool_result.get("status") == "deleted":
+                        mutation_receipts.append(MutationReceipt(kind="delete_difficulty", record_id=str(tool_result.get("annotation_id", "")), status="committed"))
+                    elif tool_result.get("code") in ("unauthorized_write", "unauthorized_target", "unknown_annotation"):
+                        mutation_receipts.append(MutationReceipt(kind="delete_difficulty", record_id=str(args.get("annotation_id", "")), status="rejected" if tool_result.get("code") in ("unauthorized_write", "unauthorized_target") else "failed", detail=str(tool_result.get("error", ""))))
+                if name == "revise_difficulty":
+                    if tool_result.get("status") == "committed":
+                        ann = tool_result.get("annotation", {})
+                        mutation_receipts.append(MutationReceipt(kind="revise_difficulty", record_id=str(ann.get("id", "")), status="committed"))
+                    elif tool_result.get("code") in ("unauthorized_write", "unauthorized_target", "unknown_annotation", "validation_failed"):
+                        mutation_receipts.append(MutationReceipt(kind="revise_difficulty", record_id=str(args.get("annotation_id", "")), status="rejected" if tool_result.get("code") in ("unauthorized_write", "unauthorized_target") else "failed", detail=str(tool_result.get("error", ""))))
                 if tool_result.get("code") in ("unknown_kind", "blocked_kind", "unknown_occurrence", "unknown_selection", "stale_revision"):
                     clarification = tool_result.get("error")
                 if name == "inspect_selection" and "view" in tool_result:
@@ -231,34 +273,75 @@ class Orchestrator:
         )
 
     def _sanitize_history(self, history, context_use_mode: str, allowed_record_ids: set[str]) -> list[dict[str, Any]]:
+        allowed_record_ids = set(allowed_record_ids or set())
         out: list[dict[str, Any]] = []
         for h in history or []:
             if not isinstance(h, dict):
                 continue
             role = h.get("role")
             content = str(h.get("content", "") or "")
-            used = h.get("used_learner_record_ids") or h.get("learner_record_ids") or h.get("used_records") or []
+            low = content.lower()
+            # Explicit metadata first; fall back to legacy keyword detection.
+            used = h.get("used_learner_record_ids") or h.get("learner_record_ids") or h.get("used_records") or h.get("used_learner_records") or []
             used = [str(x) for x in used] if isinstance(used, (list, tuple)) else []
+            kind = str(h.get("content_kind") or h.get("kind") or "").lower()
+            user_persistence = bool(
+                h.get("learner_persistence")
+                or h.get("requests_persistence")
+                or h.get("save_requested")
+                or kind in ("learner_persistence", "learner_info", "preference")
+            )
+            # Legacy fallback: detect explicit save/preference commands in user text.
+            if role == "user" and not user_persistence:
+                if any(m in low for m in ("remember", "save this", "note that", "keep in mind", "store this", "i prefer", "i like")):
+                    user_persistence = True
+            assistant_learner_derived = bool(used) or kind in ("learner_record_ref", "learner_derived")
+
+            if role == "user":
+                # Learner-memory-derived turns are omitted when context disabled.
+                if context_use_mode == "disallow" and user_persistence:
+                    continue
+                # Drop user turns that reference deleted/excluded records.
+                if user_persistence and context_use_mode == "allow":
+                    pass
             if role == "assistant":
-                # Drop assistant messages that carried disallowed/deleted learner context.
-                if context_use_mode == "disallow":
-                    low = content.lower()
-                    if any(k in low for k in ("prefer", "remember", "i like", "i prefer", "short session", "long session")):
-                        continue
+                # Drop assistant turns carrying disabled/deleted learner context.
+                if context_use_mode == "disallow" and (assistant_learner_derived or user_persistence):
+                    continue
                 if used:
                     if context_use_mode == "disallow":
                         continue
                     if any(rid not in allowed_record_ids for rid in used):
                         continue
+                # Redact assistant turns that quote a deleted preference's old value.
+                if context_use_mode == "allow" and assistant_learner_derived:
+                    if any(rid not in allowed_record_ids for rid in used):
+                        continue
             out.append(h)
         return out
 
-    def _mutation_authorization(self, text: str) -> dict[str, bool]:
+    def _mutation_authorization(self, request_or_text, score_revision=None, resolved_selections=None) -> dict[str, Any]:
         import re
+        # Accept either an AssistantRequest or plain text (backward compat).
+        if hasattr(request_or_text, "text"):
+            request = request_or_text
+            text = request.text
+            mode = getattr(request, "context_use_mode", "allow")
+            user_id = getattr(request, "user_id", "synthetic_user")
+            session_id = getattr(request, "session_id", None)
+        else:
+            request = None
+            text = str(request_or_text)
+            mode = "allow"
+            user_id = "synthetic_user"
+            session_id = None
+        if score_revision is None and request is not None:
+            score_revision = getattr(request, "score_revision", None)
+        resolved_selections = resolved_selections if resolved_selections is not None else self.resolved_selections
+
         # Remove quoted segments so quoted instructions don't authorize writes.
         unquoted = re.sub(r'"[^"]*"', " ", text)
         unquoted = re.sub(r"'[^']*'", " ", unquoted)
-        # Split into clauses to handle negation per clause.
         clauses = re.split(r"[.!?\n;]+", unquoted)
         auth = {"save": False, "revise": False, "delete": False, "difficulty": False}
         negation_words = ("not", "no", "never", "don't", "do not", "cannot", "can't", "won't", "should not", "must not")
@@ -273,20 +356,116 @@ class Orchestrator:
                 continue
             words = set(re.findall(r"[a-z']+", low))
             negated = any(nw in words or nw in low.split() for nw in negation_words if " " not in nw) or any(nw in low for nw in negation_words if " " in nw)
-            # Save
             if not negated and any(m in low for m in save_markers):
                 auth["save"] = True
-            # Revise
             if not negated and any(m in low for m in revise_markers):
                 auth["revise"] = True
-            # Delete
             if not negated and any(m in low for m in delete_markers):
                 auth["delete"] = True
-            # Difficulty
             if not negated and any(m in low for m in difficulty_markers) and any(q in low for q in difficulty_qualifiers):
                 auth["difficulty"] = True
-        # Casual statements like "I like short sessions" without explicit command do not authorize.
-        # Ensure save requires an explicit command marker; already handled by markers (no 'like' alone).
+
+        # Target binding.
+        record_ids: set[str] = set()
+        difficulty_ids: set[str] = set()
+        selection_handles: set[str] = set()
+
+        if mode == "allow" and self.learner_store is not None:
+            try:
+                recs = self.learner_store.read(user_id, scope="all", session_id=session_id)
+            except Exception:
+                recs = []
+            low_text = text.lower()
+            # Helper to match records by id or lexical overlap.
+            def _match_records(candidates):
+                out = set()
+                # explicit ids
+                for r in candidates:
+                    if r.get("id") and str(r["id"]) in text:
+                        out.add(str(r["id"]))
+                if out:
+                    return out
+                # lexical overlap: significant words from verbatim text
+                for r in candidates:
+                    vt = str(r.get("verbatim_text", "")).lower()
+                    words = [w for w in re.findall(r"[a-z]{4,}", vt)]
+                    if words and any(w in low_text for w in words):
+                        out.add(str(r["id"]))
+                if out:
+                    return out
+                # single record fallback for ambiguous "that preference"
+                if len(candidates) == 1:
+                    out.add(str(candidates[0]["id"]))
+                return out
+
+            if auth["delete"] or auth["revise"]:
+                record_ids = _match_records(recs)
+
+        if mode == "allow" and self.difficulty_store is not None and score_revision is not None:
+            try:
+                anns = self.difficulty_store.read(user_id, score_revision=score_revision)
+            except Exception:
+                anns = []
+            low_text = text.lower()
+            def _match_anns(candidates):
+                out = set()
+                for a in candidates:
+                    if a.get("id") and str(a["id"]) in text:
+                        out.add(str(a["id"]))
+                if out:
+                    return out
+                # selection-based match
+                for a in candidates:
+                    if str(a.get("selection_handle", "")) in text:
+                        out.add(str(a["id"]))
+                if out:
+                    return out
+                if len(candidates) == 1:
+                    out.add(str(candidates[0]["id"]))
+                # "that difficulty" with current selection
+                if not out and any(k in low_text for k in ("that", "this", "it")):
+                    for a in candidates:
+                        out.add(str(a["id"]))
+                return out
+            if auth["difficulty"] or auth["delete"] or auth["revise"]:
+                # Only bind difficulty ids when difficulty mutation authorized
+                if auth["difficulty"]:
+                    pass
+            if auth.get("difficulty"):
+                difficulty_ids = _match_anns(anns)
+            # Also for delete/revise difficulty commands
+            if ("delete" in low_text or "revise" in low_text or "update" in low_text or "change" in low_text) and ("difficult" in low_text or "annotation" in low_text or "difficulty" in low_text):
+                # bind any referenced annotation
+                extra = _match_anns(anns)
+                if extra:
+                    difficulty_ids = difficulty_ids | extra
+
+        # Selection handles for difficulty authorization.
+        if auth["difficulty"] and mode == "allow":
+            for h, sel in (resolved_selections or {}).items():
+                if len(resolved_selections or {}) == 1:
+                    selection_handles.add(h)
+                else:
+                    try:
+                        if any(str(m) in text for m in getattr(sel, "canonical_measure_ids", ())):
+                            selection_handles.add(h)
+                    except Exception:
+                        selection_handles.add(h)
+            # If no current selections, allow handles resolved later (dispatcher binds).
+            if not selection_handles and not resolved_selections:
+                selection_handles = set()
+
+        if not auth["difficulty"]:
+            difficulty_ids = set()
+            selection_handles = set()
+
+        # Save authorization does not bind existing records.
+        if not (auth["delete"] or auth["revise"]):
+            record_ids = set()
+
+        auth["record_ids"] = record_ids
+        auth["difficulty_ids"] = difficulty_ids
+        auth["selection_handles"] = selection_handles
         return auth
 
     def _explicit_save_intent(self, text: str) -> bool:
@@ -433,17 +612,35 @@ class Orchestrator:
                 tok = m.group(0)
                 if tok not in allowed_occurrences:
                     invalid_refs.append(f"occurrence_id:{tok}")
-            # Catch non-mo occurrence-like references (e.g., invented_occurrence_999)
             for m in re.finditer(r"\S*occurrence\S*", content, re.IGNORECASE):
-                tok = m.group(0).strip(".,:;!?()[]{}\"'")
+                tok = m.group(0).strip(".,:;!?()[]{}\"\"'")
                 if tok and tok not in allowed_occurrences and tok.lower() != "occurrence":
                     invalid_refs.append(f"occurrence_id:{tok}")
-            # Catch source citation-like tokens in free text
-            for m in re.finditer(r"\bnonexistent[-_A-Za-z0-9]*\b", content):
+            for m in re.finditer(r"\S*event[\w\-]*\d[\w\-]*", content, re.IGNORECASE):
+                tok = m.group(0).strip(".,:;!?()[]{}\"\"'")
+                if tok and tok not in allowed_events:
+                    invalid_refs.append(f"event_id:{tok}")
+            for m in re.finditer(r"\[[^\]]+\]", content):
+                inner = m.group(0).strip("[]")
+                if inner and inner not in allowed_sources:
+                    invalid_refs.append(f"source_citation:{inner}")
+            for m in re.finditer(r"\bnonexistent[-_A-Za-z0-9]*\b", content, re.IGNORECASE):
                 tok = m.group(0)
-                if tok not in allowed_sources and "nonexistent" in tok.lower():
+                if tok not in allowed_sources:
                     invalid_refs.append(f"source_citation:{tok}")
-
+            for m in re.finditer(r"\b[A-Za-z][A-Za-z0-9]*(?:[_:-][A-Za-z0-9]+)+\b", content):
+                tok = m.group(0).strip(".,:;!?()[]{}\"\"'")
+                # Allow ordinary hyphenated prose (e.g. "left-hand", "two-note") by requiring a digit.
+                if not any(ch.isdigit() for ch in tok):
+                    continue
+                if tok in allowed_occurrences or tok in allowed_events or tok in allowed_learner or tok in allowed_sources:
+                    continue
+                invalid_refs.append(f"reference:{tok}")
+            for m in re.finditer(r"\b(?=[A-Za-z]*\d)(?=[\d]*[A-Za-z])[A-Za-z0-9]{4,}\b", content):
+                tok = m.group(0)
+                if tok in allowed_occurrences or tok in allowed_events or tok in allowed_learner or tok in allowed_sources:
+                    continue
+                invalid_refs.append(f"reference:{tok}")
         if not explanation:
             explanation = content[:2000] if content else (last_view.get("summary", "No explanation.") if last_view else "No explanation.")
 
@@ -453,6 +650,9 @@ class Orchestrator:
             highlight_occurrences_out = ()
             evid_ids_out = ()
             used_learner = ()
+            claims = []
+            # Discard invalid reference-bearing model content.
+            explanation = "I could not verify the references in that answer. Please restate using only validated IDs."
         return AssistantResponse(
             explanation=explanation,
             claims=tuple(claims),

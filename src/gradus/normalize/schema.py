@@ -45,6 +45,32 @@ class MeasureIR:
 
 
 @dataclass(slots=True)
+class SourceFingeringIR:
+    """A printed fingering mark found in source MusicXML/MXL.
+
+    One written note may carry zero, one, or many marks. The verbatim text is
+    preserved even when it cannot be interpreted as a standard piano finger.
+    """
+
+    value_text: str
+    parsed_finger: int | None = None
+    alternate: bool = False
+    substitution: bool = False
+    placement: str | None = None
+    default_x: str | None = None
+    default_y: str | None = None
+    relative_x: str | None = None
+    relative_y: str | None = None
+    font_family: str | None = None
+    font_size: str | None = None
+    font_style: str | None = None
+    font_weight: str | None = None
+    color: str | None = None
+    diagnostic: str | None = None
+    extra: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
 class WrittenNoteIR:
     """A notated note token before tie collapsing.
 
@@ -88,7 +114,9 @@ class WrittenNoteIR:
     phrase_stop_numbers: tuple[str, ...] = ()
     beams: tuple[tuple[str, str], ...] = ()
     print_object: bool = True
-
+    # Printed fingering marks from source MusicXML/MXL. Multiple marks are
+    # distinct; tied notes keep per-written-note marks.
+    source_fingerings: tuple[SourceFingeringIR, ...] = ()
 
 @dataclass(slots=True)
 class RestEventIR:

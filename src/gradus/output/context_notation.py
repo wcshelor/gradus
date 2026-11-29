@@ -37,9 +37,8 @@ def build_context_musicxml(source_index, selected_ids, measure_indices):
     for child in list(root):
         if child.tag in ('part', 'credit', 'work', 'movement-title'):
             root.remove(child)
-    title = ET.Element('work')
-    ET.SubElement(title, 'work-title').text = 'Musical object in score context'
-    root.insert(0, title)
+    # Leave the work title unset: Verovio otherwise prints an internal
+    # renderer label above the excerpt, which looks like a technical heading.
     part_list = root.find('part-list')
     definition = next((deepcopy(child) for child in part_list if child.tag == 'score-part'
                        and child.get('id') == source_index.selected_part_id), None) if part_list is not None else None

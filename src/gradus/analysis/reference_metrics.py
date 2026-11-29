@@ -180,7 +180,11 @@ def _tuplet_measure_sets(score: ScoreIR) -> tuple[set[int], set[int]]:
     for measure_index, hand_signatures in by_measure_and_hand.items():
         right = hand_signatures.get("right", set())
         left = hand_signatures.get("left", set())
-        if right != left:
+        # A polyrhythm requires competing tuplet layers in BOTH hands. An
+        # empty tuplet set in one hand versus a tuplet in the other is not, by
+        # itself, a cross-hand rhythmic conflict; it may be ordinary
+        # single-hand tuplet usage or arpeggiation.
+        if right and left and right != left:
             polyrhythm.add(measure_index)
 
     return asymmetric, polyrhythm

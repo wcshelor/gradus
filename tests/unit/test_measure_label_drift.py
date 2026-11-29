@@ -211,7 +211,9 @@ def test_rhythm_tuplet_polyrhythm_traceable_to_printed_measure() -> None:
     metrics = compute_reference_metrics(score)
     # Tuplet detected by internal index 2
     assert 2 in metrics.asymmetric_tuplet_measures
-    assert 2 in metrics.polyrhythm_measures
+    # Corrected polyrhythm requires a competing tuplet in both hands; this
+    # fixture has a tuplet only in the right hand, so it is not a polyrhythm.
+    assert 2 not in metrics.polyrhythm_measures
     # Verify that internal 2 maps to printed "1"
     idx_to_printed = {m.measure_index: m.measure_number for m in score.measures}
     assert idx_to_printed[2] == "1"

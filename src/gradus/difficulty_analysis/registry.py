@@ -10,6 +10,8 @@ from gradus.difficulty_analysis.scoreanalyzer_reference import (
 )
 
 PROFILE_REGISTRY: dict[str, DifficultyProfile] = {
+    # Deprecated/legacy compatibility profile. Retained for explicit requests,
+    # research, and reproducibility; not part of DEFAULT_PROFILE_IDS.
     "difficulty_overview": DifficultyOverviewProfile(),
     "difficulty_aspects": DifficultyAspectsProfile(),
     "scoreanalyzer_reference": ScoreAnalyzerReferenceProfile(),

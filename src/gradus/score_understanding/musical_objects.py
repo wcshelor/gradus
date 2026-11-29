@@ -282,9 +282,13 @@ def _detect_melody_voicing_over_accompaniment(events: list[ScoreEvent], tokens: 
 
 
 def _detect_broken_arpeggiated(events: list[ScoreEvent], tokens: list[DerivedToken], gestures: list[Gesture]) -> list[MusicalObject]:
+    from .semantic_policy import local_broken_chord_evidence
     out: list[MusicalObject] = []
     for g in gestures:
         if g.kind == "arpeggio":
+            harmony = local_broken_chord_evidence(g.evidence_event_ids, events)
+            if harmony is None:
+                continue
             # broken_chord_accompaniment vs arpeggiated_accompaniment distinction by span/hand role
             span = g.payload.get("span_semitones") or 0
             # Use hand role heuristic: if left hand accompaniment -> broken
@@ -300,25 +304,9 @@ def _detect_broken_arpeggiated(events: list[ScoreEvent], tokens: list[DerivedTok
                     caveat = ()
                 obj = _make_object(oid, g.hand, g.start_onset, g.end_onset, g.measure_start, g.measure_end, g.measure_numbers,
                                    g.evidence_event_ids, g.token_ids, (g.gesture_id,), conf,
-                                   {"type": g.payload.get("type"), "interval_pattern": g.payload.get("interval_pattern") or g.payload.get("interval_pattern")}, caveat, "arpeggio_gesture")
+                                   {"type": g.payload.get("type"), "interval_pattern": g.payload.get("interval_pattern"), **harmony}, caveat, "arpeggio_gesture")
                 if obj:
                     out.append(obj)
-    from .semantic_policy import interval_runs
-    for (hand, staff, voice, lane), run in interval_runs(tokens, lambda iv: 3 <= iv <= 7):
-        if len(run) < 3:
-            continue
-        ids = tuple(dict.fromkeys(eid for token in run for eid in token.evidence_event_ids))
-        if any(set(o.constituent_event_ids) == set(ids) for o in out):
-            continue
-        ms, me, mns = _merge_measure_numbers(run)
-        obj = _make_object("broken_chord_accompaniment", hand, run[0].start_onset, run[-1].end_onset,
-                           ms, me, mns, ids, tuple(t.token_id for t in run), (), .58,
-                           {"interval_pattern": tuple(t.payload['interval_semitones'] for t in run),
-                            "stream_staff": staff, "stream_voice": voice, "candidate_lane": lane},
-                           ("heuristic_only_no_harmony",), "scoped_broken_chord_cell")
-        if obj:
-            out.append(obj)
-
     return out
 
 

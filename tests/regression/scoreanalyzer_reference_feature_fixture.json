@@ -66,18 +66,16 @@
         {
           "diagnostics": [],
           "dimension_id": "rhythm",
-          "legacy_label": "advanced",
-          "mark": 3,
-          "notable_measures": [
-            2
-          ],
+          "legacy_label": "beginner",
+          "mark": 1,
+          "notable_measures": [],
           "raw_units": "percent",
-          "raw_value": 50.0,
+          "raw_value": 0.0,
           "source_span": {
-            "measure_end": 2,
-            "measure_start": 2
+            "measure_end": null,
+            "measure_start": null
           },
-          "summary": "Polyrhythm measure ratio 50.0% across 2 measures."
+          "summary": "Polyrhythm measure ratio 0.0% across 2 measures."
         },
         {
           "diagnostics": [],
@@ -112,7 +110,7 @@
         1,
         2
       ],
-      "overall_score": 2.0,
+      "overall_score": 1.7,
       "profile_id": "scoreanalyzer_reference",
       "profile_version": "1.0",
       "scoreanalyzer_legacy_grade": "intermediate"
@@ -394,24 +392,11 @@
       "scope": "piece",
       "scope_ref": "all",
       "source_span": {
-        "measure_end": 2,
-        "measure_start": 2
+        "measure_end": null,
+        "measure_start": null
       },
       "units": "ratio",
-      "value": 0.5
-    },
-    {
-      "diagnostics": [],
-      "feature_id": "rhythm.polyrhythm_flag",
-      "reliability": "direct",
-      "scope": "measure",
-      "scope_ref": "2",
-      "source_span": {
-        "measure_end": 2,
-        "measure_start": 2
-      },
-      "units": "flag",
-      "value": 1
+      "value": 0.0
     },
     {
       "diagnostics": [],
@@ -1275,6 +1260,36 @@
     },
     {
       "diagnostics": [
+        "active_wedge_ids="
+      ],
+      "feature_id": "expression.crescendo_coverage_ratio",
+      "reliability": "direct",
+      "scope": "piece",
+      "scope_ref": "all",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "fraction_of_window_under_wedge",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "active_wedge_ids="
+      ],
+      "feature_id": "expression.diminuendo_coverage_ratio",
+      "reliability": "direct",
+      "scope": "piece",
+      "scope_ref": "all",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "fraction_of_window_under_wedge",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
         "Yan-harness derived: mean(MIDI pitch) over logical notes"
       ],
       "feature_id": "statistics.pitch_mean",
@@ -1471,6 +1486,653 @@
       },
       "units": "chords",
       "value": 0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_span_threshold=12 semitones.",
+        "Octave defined as any pitch pair exactly 12 semitones apart."
+      ],
+      "feature_id": "hand_shape.octave_onset_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_span_threshold=12 semitones."
+      ],
+      "feature_id": "hand_shape.large_span_onset_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "comfortable_span_threshold=9 semitones."
+      ],
+      "feature_id": "hand_shape.mean_large_span_burden",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_span_threshold=12 semitones."
+      ],
+      "feature_id": "hand_shape.wide_chord_density",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "onsets_per_quarter",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.repeated_octave_texture_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.chord_shape_change_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Shannon entropy over chord-shape fingerprints among chordal onsets."
+      ],
+      "feature_id": "hand_shape.chord_shape_entropy",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "bits",
+      "value": -0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "unmatched_penalty=6 semitones per extra chord tone.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.chord_shape_edit_distance_mean",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "semitones_per_chord_tone",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.chord_size_change_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.repeated_shape_ratio",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 same-size chordal onsets; no eligible same-size chordal transitions. Sorted-pitch comparison only; does not infer independent voices or voice-leading."
+      ],
+      "feature_id": "hand_shape.chord_tone_motion_variability",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 same-size chordal onsets; no eligible same-size chordal transitions. Sorted-pitch comparison only; does not infer independent voices or voice-leading."
+      ],
+      "feature_id": "hand_shape.nonparallel_chord_tone_motion_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 same-size chordal onsets with note_count >= 3; no eligible inner chord-tone transitions. Sorted-pitch comparison only; does not infer independent voices or voice-leading."
+      ],
+      "feature_id": "hand_shape.inner_chord_tone_change_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_center_shift_threshold=7 semitones.",
+        "Likely hand-position shift (center shift), not literal repositioning. Does not infer fingering."
+      ],
+      "feature_id": "hand_position.max_center_shift",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 5.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Likely hand-position shift (center shift), not literal repositioning. Does not infer fingering."
+      ],
+      "feature_id": "hand_position.mean_center_shift",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 4.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_center_shift_threshold=7 semitones.",
+        "Likely hand-position shift (center shift), not literal repositioning."
+      ],
+      "feature_id": "hand_position.large_center_shift_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Timed center shift ignores transitions with onset_gap <= 0. Likely hand-position shift, not literal repositioning."
+      ],
+      "feature_id": "hand_position.timed_center_shift",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": 2,
+        "measure_start": 1
+      },
+      "units": "semitones_per_quarter",
+      "value": 3.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_span_threshold=12 semitones.",
+        "Octave defined as any pitch pair exactly 12 semitones apart."
+      ],
+      "feature_id": "hand_shape.octave_onset_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_span_threshold=12 semitones."
+      ],
+      "feature_id": "hand_shape.large_span_onset_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "comfortable_span_threshold=9 semitones."
+      ],
+      "feature_id": "hand_shape.mean_large_span_burden",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_span_threshold=12 semitones."
+      ],
+      "feature_id": "hand_shape.wide_chord_density",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "onsets_per_quarter",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.repeated_octave_texture_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.chord_shape_change_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.chord_shape_entropy",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "bits",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "unmatched_penalty=6 semitones per extra chord tone.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.chord_shape_edit_distance_mean",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "semitones_per_chord_tone",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.chord_size_change_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 chordal onsets; no eligible chordal transitions."
+      ],
+      "feature_id": "hand_shape.repeated_shape_ratio",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 same-size chordal onsets; no eligible same-size chordal transitions. Sorted-pitch comparison only; does not infer independent voices or voice-leading."
+      ],
+      "feature_id": "hand_shape.chord_tone_motion_variability",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 same-size chordal onsets; no eligible same-size chordal transitions. Sorted-pitch comparison only; does not infer independent voices or voice-leading."
+      ],
+      "feature_id": "hand_shape.nonparallel_chord_tone_motion_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Fewer than 2 same-size chordal onsets with note_count >= 3; no eligible inner chord-tone transitions. Sorted-pitch comparison only; does not infer independent voices or voice-leading."
+      ],
+      "feature_id": "hand_shape.inner_chord_tone_change_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_center_shift_threshold=7 semitones.",
+        "Insufficient hand onsets; no eligible transitions. Likely hand-position shift (center shift), not literal repositioning."
+      ],
+      "feature_id": "hand_position.max_center_shift",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Insufficient hand onsets; no eligible transitions. Likely hand-position shift (center shift), not literal repositioning."
+      ],
+      "feature_id": "hand_position.mean_center_shift",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "semitones",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "large_center_shift_threshold=7 semitones.",
+        "Insufficient hand onsets; no eligible transitions. Likely hand-position shift, not literal repositioning."
+      ],
+      "feature_id": "hand_position.large_center_shift_rate",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "ratio",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [
+        "Gradus experimental: vertical hand-shape feature; not Yan-derived.",
+        "Yan-adjacent: related to hand_stretch/chord_number families, formula is Gradus-defined.",
+        "Does not infer fingering, independent voices, or voice-leading.",
+        "Insufficient hand onsets; no eligible transitions.",
+        "Timed center shift ignores transitions with onset_gap <= 0. Likely hand-position shift, not literal repositioning."
+      ],
+      "feature_id": "hand_position.timed_center_shift",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": 1,
+        "measure_start": 1
+      },
+      "units": "semitones_per_quarter",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [],
+      "feature_id": "passagework.sustained_short_note_demand",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "left",
+      "source_span": {
+        "measure_end": null,
+        "measure_start": null
+      },
+      "units": "bounded_demand",
+      "value": 0.0
+    },
+    {
+      "diagnostics": [],
+      "feature_id": "passagework.sustained_short_note_demand",
+      "reliability": "direct",
+      "scope": "hand",
+      "scope_ref": "right",
+      "source_span": {
+        "measure_end": null,
+        "measure_start": null
+      },
+      "units": "bounded_demand",
+      "value": 0.0
     }
   ],
   "measure_summaries": [
@@ -1514,6 +2176,142 @@
           "scope": "hand",
           "scope_ref": "left",
           "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_position.large_center_shift_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_position.max_center_shift",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_position.mean_center_shift",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_position.timed_center_shift",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones_per_quarter",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.chord_shape_change_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.chord_shape_edit_distance_mean",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones_per_chord_tone",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.chord_shape_entropy",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "bits",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.chord_size_change_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.chord_tone_motion_variability",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.inner_chord_tone_change_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.large_span_onset_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.mean_large_span_burden",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.nonparallel_chord_tone_motion_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.octave_onset_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.repeated_octave_texture_rate",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.repeated_shape_ratio",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "feature_id": "hand_shape.wide_chord_density",
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "onsets_per_quarter",
           "value": 0.0
         },
         {
@@ -1688,29 +2486,13 @@
           "scope_ref": "12",
           "units": "ratio",
           "value": 0.2
-        },
-        {
-          "feature_id": "rhythm.polyrhythm_flag",
-          "reliability": "direct",
-          "scope": "measure",
-          "scope_ref": "2",
-          "units": "flag",
-          "value": 1
-        },
-        {
-          "feature_id": "rhythm.polyrhythm_measure_ratio",
-          "reliability": "direct",
-          "scope": "piece",
-          "scope_ref": "all",
-          "units": "ratio",
-          "value": 0.5
         }
       ],
       "measure_index": 2
     }
   ],
   "piece_summary": {
-    "feature_count": 101,
+    "feature_count": 138,
     "features": {
       "coordination.aligned_hand_onset_count": {
         "reliability": "direct",
@@ -1783,10 +2565,20 @@
         "units": "articulated_notes_per_quarter",
         "value": 0.0
       },
+      "expression.crescendo_coverage_ratio": {
+        "reliability": "direct",
+        "units": "fraction_of_window_under_wedge",
+        "value": 0.0
+      },
       "expression.crescendo_start_count": {
         "reliability": "direct",
         "units": "wedges",
         "value": 0
+      },
+      "expression.diminuendo_coverage_ratio": {
+        "reliability": "direct",
+        "units": "fraction_of_window_under_wedge",
+        "value": 0.0
       },
       "expression.diminuendo_start_count": {
         "reliability": "direct",
@@ -1892,6 +2684,278 @@
         "units": "wedges",
         "value": 0
       },
+      "hand_position.large_center_shift_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_position.max_center_shift": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "semitones",
+          "value": 5.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        }
+      ],
+      "hand_position.mean_center_shift": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "semitones",
+          "value": 4.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        }
+      ],
+      "hand_position.timed_center_shift": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "semitones_per_quarter",
+          "value": 3.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones_per_quarter",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.chord_shape_change_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.chord_shape_edit_distance_mean": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "semitones_per_chord_tone",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones_per_chord_tone",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.chord_shape_entropy": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "bits",
+          "value": -0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "bits",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.chord_size_change_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.chord_tone_motion_variability": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "semitones",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.inner_chord_tone_change_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.large_span_onset_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.mean_large_span_burden": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "semitones",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "semitones",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.nonparallel_chord_tone_motion_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.octave_onset_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.repeated_octave_texture_rate": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.repeated_shape_ratio": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "ratio",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "ratio",
+          "value": 0.0
+        }
+      ],
+      "hand_shape.wide_chord_density": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "onsets_per_quarter",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "onsets_per_quarter",
+          "value": 0.0
+        }
+      ],
       "leaps.count_ge_12": [
         {
           "reliability": "direct",
@@ -2106,6 +3170,22 @@
         "units": "ledger_lines",
         "value": 5
       },
+      "passagework.sustained_short_note_demand": [
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "left",
+          "units": "bounded_demand",
+          "value": 0.0
+        },
+        {
+          "reliability": "direct",
+          "scope": "hand",
+          "scope_ref": "right",
+          "units": "bounded_demand",
+          "value": 0.0
+        }
+      ],
       "pitch_geometry.max_simultaneity_span": [
         {
           "reliability": "direct",
@@ -2191,7 +3271,7 @@
       "rhythm.polyrhythm_measure_ratio": {
         "reliability": "direct",
         "units": "ratio",
-        "value": 0.5
+        "value": 0.0
       },
       "rhythm.shortest_written_duration": {
         "reliability": "direct",

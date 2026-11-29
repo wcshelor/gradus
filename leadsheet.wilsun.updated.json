@@ -1,0 +1,55 @@
+{
+  "title": "",
+  "artist": "",
+  "key": 0,
+  "minor": false,
+  "bpm": 90,
+  "time": "4/4",
+  "feel": "",
+  "capo": "",
+  "naming": "de",
+  "sections": [
+    {
+      "name": "Intro",
+      "rep": "",
+      "bars": ["Cm", "Cm", "Cm", "Cm"],
+      "notes": ""
+    },
+    {
+      "name": "Strophe 1",
+      "rep": "",
+      "bars": [
+        "Cm", "Cm", "G7", "G7/D", "G", "G", "Cm", "Cm",
+        "Cm", "Cm", "G7", "G7", "Fm", "As                          G", "Cm", "(Turnaround Fill)"
+      ],
+      "notes": ""
+    },
+    {
+      "name": "Chorus",
+      "rep": "",
+      "bars": ["Fm", "Fm", "Cm", "Cm", "G7", "G7", "Cm", "Cm"],
+      "notes": ""
+    },
+    {
+      "name": "Chorus",
+      "rep": "",
+      "bars": ["Fm", "Fm", "Cm", "Cm", "G7", "As", "G7", "G7", "G7", "G7"],
+      "notes": ""
+    },
+    {
+      "name": "Hook",
+      "rep": "",
+      "bars": ["Cm", "Cm", "G7", "G7", "Cm", "Cm", "G7", "G7"],
+      "notes": "Horn riff"
+    },
+    {
+      "name": "Strophe 2",
+      "rep": "",
+      "bars": [
+        "Cm", "Cm", "G7", "G7", "Fm", "Fm", "Cm", "G7",
+        "Fm", "Fm", "Cm", "Cm", "D7", "D7", "G7", "G7"
+      ],
+      "notes": ""
+    }
+  ]
+}

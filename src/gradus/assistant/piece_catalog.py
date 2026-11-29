@@ -6,6 +6,7 @@ SemanticBundle by content revision. No archive imports.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,9 @@ from gradus.assistant.score_registry import ScoreRegistry, ANALYZER_VERSION, CON
 from gradus.score_understanding import build_semantic_bundle
 from gradus.score_understanding.models import SemanticBundle
 from gradus.normalize.schema import ScoreIR
+
+
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 
 
 @dataclass(slots=True)
@@ -34,11 +38,12 @@ class PieceRecord:
 class PieceCatalog:
     def __init__(
         self,
-        score_dir: str | Path = "data/scores/reference",
+        score_dir: str | Path | None = None,
         cache_dir: str | Path = "artifacts/runs/assistant/pieces",
         registry: ScoreRegistry | None = None,
     ) -> None:
-        self.score_dir = Path(score_dir)
+        # Resolve bundled repository data independently of the shell's cwd.
+        self.score_dir = Path(score_dir) if score_dir is not None else _REPOSITORY_ROOT / "data/scores/reference"
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.registry = registry or ScoreRegistry()
@@ -92,7 +97,27 @@ class PieceCatalog:
             })
         return out
 
-    def load(self, piece_id: str) -> PieceRecord:
+    def is_loaded(self, piece_id: str) -> bool:
+        """Report whether this catalog already holds the normalized score."""
+        self.discover()
+        rec = self._pieces.get(piece_id)
+        return rec is not None and rec.score is not None
+
+    def has_cached_bundle(self, piece_id: str) -> bool:
+        """Report whether score-understanding output can be reused as-is."""
+        rec = self.load(piece_id)
+        if rec.bundle is not None:
+            return True
+        cache_file = self.cache_dir / f"{rec.piece_id}.json"
+        if not cache_file.exists():
+            return False
+        try:
+            data = json.loads(cache_file.read_text())
+            return bool(data.get("revision") == rec.revision and data.get("bundle"))
+        except Exception:
+            return False
+
+    def load(self, piece_id: str, progress: Callable[[str], None] | None = None) -> PieceRecord:
         self.discover()
         rec = self._pieces.get(piece_id)
         if rec is None:
@@ -103,7 +128,11 @@ class PieceCatalog:
         from gradus.normalize.converters import build_score_ir
 
         doc = load_musicxml_document(rec.source_path)
+        if progress is not None:
+            progress("score_loaded")
         score = build_score_ir(doc)
+        if progress is not None:
+            progress("score_normalized")
         rec.score = score
         rec.title = score.title or rec.title
         rec.composer = score.composer
@@ -144,3 +173,38 @@ class PieceCatalog:
 
     def get_revision(self, piece_id: str) -> str:
         return self.preanalyze(piece_id).revision  # type: ignore
+
+    def add_uploaded(self, filename: str, content: bytes) -> PieceRecord:
+        suffix = Path(filename).suffix.lower()
+        if suffix not in {".musicxml", ".xml", ".mxl"}:
+            raise ValueError(
+                f"Unsupported MusicXML-family file '{filename}'. "
+                "Expected one of: .musicxml, .xml, .mxl."
+            )
+        upload_dir = self.cache_dir.parent / "uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        base = self._slug(Path(filename))
+        pid = base
+        i = 2
+        while pid in self._pieces or (upload_dir / f"{pid}{suffix}").exists():
+            pid = f"{base}_{i}"
+            i += 1
+        destination = upload_dir / f"{pid}{suffix}"
+        destination.write_bytes(content)
+        rec = PieceRecord(
+            piece_id=pid,
+            title=Path(filename).stem.replace("_", " "),
+            composer=None,
+            source_path=destination,
+        )
+        self._pieces[pid] = rec
+        self._discovered = True
+        try:
+            return self.load(pid)
+        except Exception:
+            self._pieces.pop(pid, None)
+            try:
+                destination.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise

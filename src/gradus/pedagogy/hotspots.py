@@ -86,18 +86,38 @@ def generate_hotspots(
         if not isinstance(measure_summaries, list):
             measure_summaries = []
 
-    # Find difficulty_overview profile if present
+    # Find difficulty_overview profile if present (legacy compatibility)
     overview: dict[str, Any] | None = None
     for prof in profiles:
         if isinstance(prof, dict) and prof.get("profile_id") == "difficulty_overview":
             overview = prof
             break
     if overview is None and profiles:
-        # fallback to first profile that looks like overview
+        # fallback only to an explicit deprecated overview profile
         for prof in profiles:
-            if isinstance(prof, dict) and "candidate_sections" in prof:
+            if isinstance(prof, dict) and prof.get("profile_id") == "difficulty_overview":
                 overview = prof
                 break
+
+    # Find canonical six-dimension graph hotspots from difficulty_aspects
+    graph_hotspots: list[dict[str, Any]] | None = None
+    graph_profile: dict[str, Any] | None = None
+    for prof in profiles:
+        if not (isinstance(prof, dict) and prof.get("profile_id") == "difficulty_aspects"):
+            continue
+        gh = prof.get("graph_hotspots")
+        if not (isinstance(gh, list) and gh):
+            fgt = prof.get("front_graph_taxonomy") or prof.get("graph_taxonomy")
+            if isinstance(fgt, dict):
+                for key in ("graph_hotspots", "candidate_sections", "hotspots"):
+                    cand = fgt.get(key)
+                    if isinstance(cand, list) and cand:
+                        gh = cand
+                        break
+        if isinstance(gh, list) and gh:
+            graph_hotspots = gh
+            graph_profile = prof
+            break
 
     created_at = datetime.now(timezone.utc).isoformat()
     hotspots: list[PracticeHotspot] = []
@@ -249,6 +269,109 @@ def generate_hotspots(
                 ))
             if hotspots:
                 return hotspots[:max_hotspots]
+
+    elif graph_hotspots is not None:
+        # Canonical six-dimension graph hotspots (front_graph_taxonomy)
+        max_score = max(
+            (
+                s.get("score") if isinstance(s.get("score"), (int, float))
+                else s.get("score_value") if isinstance(s.get("score_value"), (int, float))
+                else 0
+                for s in graph_hotspots
+                if isinstance(s, dict)
+            ),
+            default=None,
+        )
+        for section in graph_hotspots[:max_hotspots]:
+            if not isinstance(section, dict):
+                continue
+            region = section.get("region") if isinstance(section.get("region"), dict) else {}
+            ms = section.get("measure_start")
+            me = section.get("measure_end")
+            if not isinstance(ms, int) or not isinstance(me, int):
+                ms = region.get("measure_start")
+                me = region.get("measure_end")
+            if not isinstance(ms, int) or not isinstance(me, int):
+                continue
+            raw_numbers = section.get("measure_numbers")
+            if not isinstance(raw_numbers, list):
+                raw_numbers = region.get("measure_numbers")
+            if isinstance(raw_numbers, list) and raw_numbers:
+                measure_numbers = tuple(str(x) for x in raw_numbers)
+            else:
+                measure_numbers = tuple(str(i) for i in range(ms, me + 1))
+            window_index = section.get("window_index")
+            if not isinstance(window_index, int):
+                window_index = region.get("window_index") if isinstance(region.get("window_index"), int) else None
+            score = section.get("score")
+            if not isinstance(score, (int, float)):
+                score = section.get("score_value")
+            confidence = _confidence_from_score(score, max_score if isinstance(max_score, (int, float)) else None)
+            evidence_refs: list[EvidenceRef] = []
+            if isinstance(window_index, int):
+                evidence_refs.append(EvidenceRef(evidence_id=f"graph_region:{window_index}", kind="region", window_index=window_index, note_ids=()))
+            feature_ids: list[str] = []
+            for key in ("distinct_local_causes", "supporting_feature_ids"):
+                val = section.get(key)
+                if isinstance(val, list):
+                    feature_ids.extend(x for x in val if isinstance(x, str))
+            if not feature_ids:
+                for lc in section.get("local_causes", []) or []:
+                    if isinstance(lc, dict) and isinstance(lc.get("feature_id"), str):
+                        feature_ids.append(lc["feature_id"])
+            feature_ids = list(dict.fromkeys(feature_ids))
+            for fid in feature_ids[:8]:
+                evidence_refs.append(
+                    EvidenceRef(
+                        evidence_id=f"graph_feature:{fid}:{window_index if isinstance(window_index, int) else 'x'}",
+                        kind="feature_record",
+                        feature_id=fid,
+                        window_index=window_index if isinstance(window_index, int) else None,
+                    )
+                )
+            # deduplicate
+            seen = set()
+            deduped: list[EvidenceRef] = []
+            for e in evidence_refs:
+                if e.evidence_id not in seen:
+                    seen.add(e.evidence_id)
+                    deduped.append(e)
+            suggested = guess_factors_for_features(feature_ids[:6])
+            enriched: list[DifficultyFactor] = []
+            for factor in suggested:
+                ev_ids = tuple(e.evidence_id for e in deduped if e.feature_id in factor.source_feature_ids) or tuple(e.evidence_id for e in deduped[:2])
+                enriched.append(
+                    DifficultyFactor(
+                        factor_id=factor.factor_id,
+                        confidence=factor.confidence,
+                        evidence_ids=ev_ids,
+                        source_feature_ids=factor.source_feature_ids,
+                    )
+                )
+            if not enriched and feature_ids:
+                enriched = guess_factors_for_features(feature_ids[:3])
+            hid = _stable_hotspot_id(piece_id, ms, me, window_index, extra=f"graph:{score}")
+            hotspots.append(
+                PracticeHotspot(
+                    hotspot_id=hid,
+                    piece_id=piece_id,
+                    source_path=source_path,
+                    measure_start=ms,
+                    measure_end=me,
+                    measure_numbers=measure_numbers,
+                    window_index=window_index,
+                    score_position=section.get("score_position") if isinstance(section.get("score_position"), (int, float)) else region.get("position") if isinstance(region.get("position"), (int, float)) else None,
+                    confidence=confidence,
+                    evidence=tuple(deduped),
+                    suggested_factors=tuple(enriched),
+                    status=HotspotStatus.candidate,
+                    origin=HotspotOrigin.auto,
+                    created_at=created_at,
+                    diagnostics=("source: front_graph_taxonomy.graph_hotspots",),
+                )
+            )
+        if hotspots:
+            return hotspots[:max_hotspots]
 
     # final fallback: measure_summaries
     if include_measure_fallback and measure_summaries:

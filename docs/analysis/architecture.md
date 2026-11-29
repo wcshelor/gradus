@@ -36,7 +36,7 @@ it is reached only through explicit legacy profiles and comparison workflows.
 No code moves into research/shared. The 9-aspect difficulty taxonomy is the
 canonical conceptual vocabulary for score-derived demand. `difficulty_aspects`
 is the first default analysis profile and exposes all 9 buckets as descriptive
-traces. `difficulty_overview` remains the stable 5-factor timeline/export slice.
+traces. `difficulty_overview` is deprecated/legacy: retained only for explicit compatibility, research, and reproducibility requests; normal analysis uses `difficulty_aspects` with its six-dimension front-facing graph taxonomy.
 `front_graph_taxonomy` maps raw feature traces into the 6 learner-facing chart
 dimensions used by the David demo (`finger_dexterity`,
 `hand_movement_position`, `layers_coordination`, `rhythm_timing`,
@@ -48,3 +48,15 @@ validated learner outcomes.
 
 Passage practice may later consume the public JSON or ScoreRegion contract, but
 difficulty analysis does not depend on passage_practice.
+
+Score understanding's local broken-chord detector requires four successive
+single-note attacks in one candidate stream and an exact pitch-class collection
+of at least three chord members forming a conventional triad or seventh chord.
+The contour must sweep in one direction or return to an existing chord member.
+An interval run alone, including successive thirds and fourths, is insufficient;
+the old interval-only `heuristic_only_no_harmony` fallback is removed. The
+object retains the constituent event IDs, timing, chord-tone hypothesis and
+confidence for inspection. Pitch-class membership is a conservative local
+hypothesis, not an inferred key, harmony function, fingering, or accompaniment
+role. Distinguishing arpeggiated accompaniment from a generic broken-chord
+figure remains a separate role-evidence decision.

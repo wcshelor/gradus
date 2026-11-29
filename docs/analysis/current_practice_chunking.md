@@ -57,6 +57,14 @@ The same events and findings support:
 
 Evidence references resolve (event/token/gesture/occurrence ids); `constituent_event_ids` prints melodic sequences (`C4 → D4 → E♭4`, simultaneous `[C4+G4]`) preserving spelling/octave/repeated attacks/tie-collapsed identity, never pooled texture evidence; spans are continuous-time Fractions; barlines never constrain recognition; marking spans retain pairing numbers and continuation; every inferred boundary exposes `boundary_reason`; ambiguity is explicit; deprecated physical claims (`thumb_under`, `finger_substitution`) are suppressed; caveats and heuristic claims are preserved, not converted to score facts.
 
+Fingering-aware import, learner annotations, candidate analysis, and
+fingering-informed practice subdivisions are proposed future work, not current
+runtime behavior. The separate
+[implementation plan](fingering_support_implementation_plan.md) keeps the larger
+score-derived object intact and proposes overlapping, learner-specific
+PracticeUnits around meaningful fingered transitions. It does not reinstate
+deprecated physical claims as score facts.
+
 The current goal is not the old hotspot catalog demo. The goal is to create
 musically coherent, evidence-backed `MusicalPassage` and `PracticeUnit`
 outputs that a pianist could notice, isolate, subdivide, inspect, and

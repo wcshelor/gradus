@@ -16,6 +16,7 @@ export OPENAI_API_KEY=sk-...            # or GRADUS_OPENAI_API_KEY
 PYTHONPATH=src:. python scripts/assistant_demo.py --provider openai --model gpt-4o-mini --text "Look at measures 11-12"
 # server:
 PYTHONPATH=src:. python scripts/assistant_demo.py --server --provider openai --model gpt-4o-mini
+# prints http://127.0.0.1:8765 ; stop with Ctrl+C. Use --port 8766 or --port 0 as needed.
 ```
 
 ## Claude (Anthropic)

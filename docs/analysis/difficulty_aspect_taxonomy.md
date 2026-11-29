@@ -288,6 +288,7 @@ score explicitly asks for through written instructions.
 | `expression.dynamic_change_count` | changes | Changes in dynamic level sequence. |
 | `expression.dynamic_range_span` | ordinal_steps | Max − min dynamic ordinal. |
 | `expression.wedge_start_count` / `crescendo_start_count` / `diminuendo_start_count` | wedges | Hairpin starts. |
+| `expression.crescendo_coverage_ratio` / `diminuendo_coverage_ratio` | fraction_of_window_under_wedge | Fraction of a temporal analysis window covered by an active, paired MusicXML wedge. The feature retains active wedge direction IDs and does not treat the start mark as the entire event. |
 | `expression.staff_specific_dynamic_ratio` | ratio | Share of dynamics with explicit staff. |
 
 **Candidate Yan-inspired subfeatures:**

@@ -49,11 +49,14 @@ def test_retries_deduplicated():
     reg = ScoreRegistry()
     score = fixture_clean_two_measures()
     rev = reg.register(score)
-    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store)
-    disp = ToolDispatcher(ctx)
-    args = {"kind":"preference","verbatim_text":"Remember I like short sessions","normalized_value":"short","source_message_id":"m1","idempotency_key":"idem_dup","persistence":"durable"}
-    r1 = disp.validate_and_execute("save_learner_record", args)
-    r2 = disp.validate_and_execute("save_learner_record", args)
+    args = {"kind":"preference","verbatim_text":"Remember I like short sessions","normalized_value":"short","source_message_id":"m1","persistence":"durable"}
+    ctx1 = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True, request_id="req_dup")
+    disp1 = ToolDispatcher(ctx1)
+    r1 = disp1.validate_and_execute("save_learner_record", args)
+    # Retry with same request id => duplicate
+    ctx2 = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True, request_id="req_dup")
+    disp2 = ToolDispatcher(ctx2)
+    r2 = disp2.validate_and_execute("save_learner_record", args)
     assert r1["status"] == "committed"
     assert r2["status"] == "duplicate"
     # Only one record in store
@@ -66,13 +69,13 @@ def test_no_cross_user_reads():
     store = LearnerStore(":memory:")
     store.save(user_id="alice", kind="preference", verbatim_text="alice pref", normalized_value=None, source_message_id="m1", idempotency_key="k_alice", persistence="durable")
     store.save(user_id="bob", kind="preference", verbatim_text="bob pref", normalized_value=None, source_message_id="m2", idempotency_key="k_bob", persistence="durable")
-    ctx_alice = ToolContext(user_id="alice", score=None, score_revision=None, registry=ScoreRegistry(), resolved_selections={}, learner_store=store)
+    ctx_alice = ToolContext(user_id="alice", score=None, score_revision=None, registry=ScoreRegistry(), resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp_alice = ToolDispatcher(ctx_alice)
     res = disp_alice.validate_and_execute("read_learner_context", {"scope":"preferences"})
     assert all(r["user_id"] == "alice" for r in res["records"])
     # Bob cannot revise alice's record
     alice_rec = store.read("alice")[0]
-    ctx_bob = ToolContext(user_id="bob", score=None, score_revision=None, registry=ScoreRegistry(), resolved_selections={}, learner_store=store)
+    ctx_bob = ToolContext(user_id="bob", score=None, score_revision=None, registry=ScoreRegistry(), resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp_bob = ToolDispatcher(ctx_bob)
     result = disp_bob.validate_and_execute("revise_learner_record", {"record_id": alice_rec["id"], "new_text": "hacked"})
     assert result.get("code") == "unknown_record"
@@ -125,7 +128,7 @@ def test_deleted_context_not_reused():
     rev = reg.register(score)
     rec = store.save(user_id="u1", kind="preference", verbatim_text="short sessions", normalized_value=None, source_message_id="m1", idempotency_key="k_del", persistence="durable")
     # Delete via tool
-    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store)
+    ctx = ToolContext(user_id="u1", score=score, score_revision=rev.revision, registry=reg, resolved_selections={}, learner_store=store, save_authorized=True, revise_authorized=True, delete_authorized=True)
     disp = ToolDispatcher(ctx)
     del_res = disp.validate_and_execute("delete_learner_record", {"record_id": rec["id"]})
     assert del_res["status"] == "deleted"

@@ -36,20 +36,46 @@ def _piece_id_from_payload(score_payload: dict[str, Any]) -> str | None:
     return None
 
 
+def _graph_sections_from_profile(prof: dict[str, Any]) -> list[dict[str, Any]]:
+    if not isinstance(prof, dict):
+        return []
+    if prof.get("profile_id") == "difficulty_aspects":
+        gh = prof.get("graph_hotspots")
+        if isinstance(gh, list) and gh:
+            return [s for s in gh if isinstance(s, dict)]
+        fgt = prof.get("front_graph_taxonomy") or prof.get("graph_taxonomy")
+        if isinstance(fgt, dict):
+            for key in ("graph_hotspots", "candidate_sections", "hotspots"):
+                cand = fgt.get(key)
+                if isinstance(cand, list) and cand:
+                    return [s for s in cand if isinstance(s, dict)]
+    if prof.get("profile_id") == "difficulty_overview":
+        cs = prof.get("candidate_sections")
+        if isinstance(cs, list) and cs:
+            return [s for s in cs if isinstance(s, dict)]
+    return []
+
+
 def _overall_difficulty_from_profiles(profiles: list[dict[str, Any]]) -> dict[str, Any] | None:
     for prof in profiles:
         if not isinstance(prof, dict):
             continue
-        if prof.get("profile_id") == "difficulty_overview":
-            sections = prof.get("candidate_sections", []) if isinstance(prof.get("candidate_sections"), list) else []
-            top_score = sections[0].get("score") if sections and isinstance(sections[0], dict) else None
-            return {
-                "profile_id": prof.get("profile_id"),
-                "profile_version": prof.get("profile_version"),
-                "top_score": top_score,
-                "score_interpretation": "relative within-piece demand; not a calibrated learner grade",
-                "interpretation": prof.get("interpretation"),
-            }
+        sections = _graph_sections_from_profile(prof)
+        if not sections:
+            continue
+        top = sections[0]
+        top_score = top.get("score")
+        if not isinstance(top_score, (int, float)):
+            top_score = top.get("score_value")
+        candidate_source = "front_graph_taxonomy.graph_hotspots" if prof.get("profile_id") == "difficulty_aspects" else "difficulty_overview.candidate_sections"
+        return {
+            "profile_id": prof.get("profile_id"),
+            "profile_version": prof.get("profile_version"),
+            "top_score": top_score,
+            "candidate_source": candidate_source,
+            "score_interpretation": "relative within-piece demand; not a calibrated learner grade",
+            "interpretation": prof.get("interpretation"),
+        }
     return None
 
 

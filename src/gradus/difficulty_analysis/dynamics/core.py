@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from math import isfinite
 from typing import Any
 
@@ -61,13 +62,28 @@ def build_difficulty_profile(score: ScoreIR, config: DifficultyDynamicsConfig) -
         extract_all(select_region(score, region) if config.overview_mode else _slice_score_to_region(score, region))
         for region in regions
     ]
+    contextual_movement_records = None
+    if (
+        config.overview_mode
+        and config.window.kind == "measure"
+        and int(config.window.size) == 1
+    ):
+        contextual_movement_records = [
+            extract_all(_select_region_with_incoming_context(score, region))
+            for region in regions
+        ]
 
     feature_series: dict[str, TemporalFeatureSeries] = {}
     feature_availability: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
 
     for feature_id in config.feature_ids:
-        series = _build_feature_series(score, regions, feature_id, config, regional_records)
+        records = (
+            contextual_movement_records
+            if contextual_movement_records is not None and feature_id.startswith("leaps.")
+            else regional_records
+        )
+        series = _build_feature_series(score, regions, feature_id, config, records)
         feature_series[feature_id] = series
         feature_availability[feature_id] = {
             "available_regions": len(series.raw_values) - len(series.missing_region_indices),
@@ -190,6 +206,10 @@ def _build_feature_series(
         raw_values.append(resolved_value)
 
     normalized_values, normalization_metadata = normalize_series(raw_values, config.normalization)
+    if feature_id == "passagework.sustained_short_note_demand":
+        # The feature has an absolute, bounded scale. Piecewise min/max would
+        # erase a sustained plateau or turn a weak flourish into a full peak.
+        normalized_values, normalization_metadata = normalize_series(raw_values, NormalizationConfig(method="none"))
     smoothed_values, smoothing_metadata = smooth_series(normalized_values, config.smoothing)
 
     missing_region_indices = tuple(
@@ -216,6 +236,57 @@ def _build_feature_series(
             "smoothing": smoothing_metadata,
         },
         availability_notes=tuple(dict.fromkeys(availability_notes)),
+    )
+
+
+def _select_region_with_incoming_context(
+    score: ScoreIR,
+    region: ScoreRegion,
+    *,
+    context_beats: Fraction = Fraction(2, 1),
+) -> ScoreIR:
+    """Select one owned measure plus the immediate incoming attack per hand.
+
+    The selected measure remains the only duration denominator. Context exists
+    solely so movement extractors can observe the transition into its first
+    attack. Older predecessors are treated as phrase restarts.
+    """
+    primary = select_region(score, region)
+    start = region.start_offset
+    if start is None:
+        return primary
+    lower = start - context_beats
+
+    def incoming(notes):
+        selected = []
+        for hand in ("left", "right"):
+            candidates = [
+                note for note in notes
+                if note.hand == hand and lower <= note.onset < start
+            ]
+            if not candidates:
+                continue
+            latest = max(note.onset for note in candidates)
+            selected.extend(note for note in candidates if note.onset == latest)
+        return selected
+
+    logical = [*incoming(score.logical_notes), *primary.logical_notes]
+    written = [*incoming(score.written_notes), *primary.written_notes]
+    return ScoreIR(
+        source_path=primary.source_path,
+        title=primary.title,
+        composer=primary.composer,
+        measures=primary.measures,
+        written_notes=written,
+        logical_notes=logical,
+        rests=primary.rests,
+        directions=primary.directions,
+        clefs=primary.clefs,
+        onset_groups=[*group_onsets(logical), *group_onsets_by_hand(logical)],
+        diagnostics=list(primary.diagnostics),
+        selected_part_id=primary.selected_part_id,
+        selected_part_name=primary.selected_part_name,
+        grouping_written_notes=list(primary.grouping_written_notes),
     )
 
 
@@ -614,7 +685,21 @@ def _slice_score_to_region(score: ScoreIR, region: ScoreRegion) -> ScoreIR:
     written_notes = [note for note in score.written_notes if note.measure_index in measure_indices]
     rests = [rest for rest in score.rests if rest.measure_index in measure_indices]
     logical_notes = [note for note in score.logical_notes if note.measure_index in measure_indices]
-    directions = [direction for direction in score.directions if direction.measure_index in measure_indices]
+    region_start = region.start_offset
+    region_end = region.end_offset
+    directions = [
+        direction
+        for direction in score.directions
+        if direction.measure_index in measure_indices
+        or (
+            direction.kind == "wedge"
+            and direction.end is not None
+            and region_start is not None
+            and region_end is not None
+            and direction.start < region_end
+            and direction.end > region_start
+        )
+    ]
     clefs = [clef for clef in score.clefs if clef.measure_index in measure_indices]
 
     region_score = ScoreIR(

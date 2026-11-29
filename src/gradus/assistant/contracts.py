@@ -48,6 +48,7 @@ class SelectionRequest:
     staff: int | None = None
     voice: str | None = None
     relative_to: str | None = None  # e.g., selection handle for "next two bars"
+    portion: str | None = None  # "first_half" or "second_half" of selected interval
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +166,15 @@ class AnalysisView:
     objects: tuple[AnalysisViewObject, ...]
     summary: str
     evidence_handles: tuple[str, ...] = ()
-
+    # Shared passage-analysis extensions (all optional, backward compatible).
+    graph_samples: tuple[dict[str, Any], ...] = ()
+    hotspots: tuple[dict[str, Any], ...] = ()
+    context_evidence: tuple[dict[str, Any], ...] = ()
+    provenance: tuple[str, ...] = ()
+    priority_reasons: tuple[dict[str, Any], ...] = ()
+    direct_evidence_refs: tuple[str, ...] = ()
+    temporal_overlap_refs: tuple[str, ...] = ()
+    contextual_evidence_refs: tuple[str, ...] = ()
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
@@ -182,6 +191,14 @@ class AnalysisView:
             "objects": [o.to_dict() for o in self.objects],
             "summary": self.summary,
             "evidence_handles": list(self.evidence_handles),
+            "graph_samples": [dict(x) for x in self.graph_samples],
+            "hotspots": [dict(x) for x in self.hotspots],
+            "context_evidence": [dict(x) for x in self.context_evidence],
+            "provenance": list(self.provenance),
+            "priority_reasons": [dict(x) for x in self.priority_reasons],
+            "direct_evidence_refs": list(self.direct_evidence_refs),
+            "temporal_overlap_refs": list(self.temporal_overlap_refs),
+            "contextual_evidence_refs": list(self.contextual_evidence_refs),
         }
 
     @classmethod
@@ -201,6 +218,14 @@ class AnalysisView:
             objects=tuple(AnalysisViewObject.from_dict(o) for o in d.get("objects", [])),
             summary=str(d.get("summary", "")),
             evidence_handles=tuple(str(x) for x in d.get("evidence_handles", [])),
+            graph_samples=tuple(dict(x) for x in d.get("graph_samples", []) or []),
+            hotspots=tuple(dict(x) for x in d.get("hotspots", []) or []),
+            context_evidence=tuple(dict(x) for x in d.get("context_evidence", []) or []),
+            provenance=tuple(str(x) for x in d.get("provenance", []) or []),
+            priority_reasons=tuple(dict(x) for x in d.get("priority_reasons", []) or []),
+            direct_evidence_refs=tuple(str(x) for x in d.get("direct_evidence_refs", []) or []),
+            temporal_overlap_refs=tuple(str(x) for x in d.get("temporal_overlap_refs", []) or []),
+            contextual_evidence_refs=tuple(str(x) for x in d.get("contextual_evidence_refs", []) or []),
         )
 
 
@@ -252,3 +277,9 @@ class AssistantResponse:
             "highlight_event_ids": list(self.highlight_event_ids),
             "invalid_refs": list(self.invalid_refs),
         }
+
+
+# Backward/forward-compatible aliases for the shared passage-analysis contract.
+PassageAnalysis = AnalysisView
+PassageAnalysisView = AnalysisView
+SharedPassageAnalysis = AnalysisView

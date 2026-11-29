@@ -75,6 +75,8 @@ class DifficultyAnalysisResult:
 class DifficultyOverviewProfile:
     profile_id = "difficulty_overview"
     profile_version = "1"
+    deprecated = True
+    deprecation_note = "Deprecated/legacy five-factor overview; retained for explicit compatibility, research, and reproducibility. Normal analysis uses difficulty_aspects with the six-dimension front-facing graph taxonomy."
 
     def analyze(self, extraction, options=None):
         options = options or OverviewOptions()

@@ -120,7 +120,17 @@ def select_region(
         measures=measures,
         written_notes=written,
         logical_notes=logical, rests=rests,
-        directions=[d for d in score.directions if d.measure_index in indices],
+        directions=[
+            d
+            for d in score.directions
+            if d.measure_index in indices
+            or (
+                d.kind == "wedge"
+                and d.end is not None
+                and d.start < end
+                and d.end > start
+            )
+        ],
         clefs=[c for c in score.clefs if c.measure_index in indices],
         onset_groups=[*group_onsets(logical), *group_onsets_by_hand(logical)],
         diagnostics=list(score.diagnostics),

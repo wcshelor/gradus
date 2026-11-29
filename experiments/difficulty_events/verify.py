@@ -43,7 +43,7 @@ def main():
         if not fixture.exists():
             print("  SKIP: fixture missing")
             continue
-        result = analyze_score(str(fixture), explain_events=True)
+        result = analyze_score(str(fixture), profile_ids=("difficulty_overview",), explain_events=True)
         payload = result.to_json_payload()
         overview = next((p for p in payload["analysis_profiles"] if p.get("profile_id") == "difficulty_overview"), None)
         if overview is None:

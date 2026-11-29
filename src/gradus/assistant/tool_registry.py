@@ -20,12 +20,13 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["original_phrase"],
         "properties": {
             "original_phrase": {"type": "string", "maxLength": 500},
-            "measure_labels": {"type": "array", "items": {"type": "string"}, "maxItems": 2, "description": "Numeric measure labels as strings, e.g. ['11','12']; do not include the word 'measure'."},
+            "measure_labels": {"type": "array", "items": {"type": "string"}, "maxItems": 64, "description": "Numeric measure labels as strings. For a range, provide only the inclusive start and end labels, e.g. ['11','15']; never expand the range."},
             "staff": {"type": ["integer", "null"]},
             "voice": {"type": ["string", "null"]},
             "beat_start": {"type": ["string", "null"]},
             "beat_end": {"type": ["string", "null"]},
             "relative_to": {"type": ["string", "null"]},
+            "portion": {"type": ["string", "null"], "enum": ["first_half", "second_half", None]},
         },
         "additionalProperties": False,
     },
@@ -203,11 +204,15 @@ class ToolContext:
     request_id: str | None = None
     request_text: str = ""
     context_use_mode: str = "allow"
-    save_authorized: bool = True
-    revise_authorized: bool = True
-    delete_authorized: bool = True
-    difficulty_authorized: bool = True
+    save_authorized: bool = False
+    revise_authorized: bool = False
+    delete_authorized: bool = False
+    difficulty_authorized: bool = False
     read_authorized: bool = True
+    # Target binding for mutation authorization (empty => legacy allow when flags true)
+    authorized_record_ids: set[str] | None = None
+    authorized_difficulty_ids: set[str] | None = None
+    authorized_selection_handles: set[str] | None = None
     # retained analysis runs for evidence scoping
     analysis_runs: dict[str, Any] = None  # type: ignore
     occurrence_run: dict[str, str] = None  # type: ignore
@@ -219,6 +224,12 @@ class ToolContext:
             object.__setattr__(self, "analysis_runs", {})
         if self.occurrence_run is None:
             object.__setattr__(self, "occurrence_run", {})
+        if self.authorized_record_ids is None:
+            object.__setattr__(self, "authorized_record_ids", set())
+        if self.authorized_difficulty_ids is None:
+            object.__setattr__(self, "authorized_difficulty_ids", set())
+        if self.authorized_selection_handles is None:
+            object.__setattr__(self, "authorized_selection_handles", set())
         # Derive permissions from mode if not explicitly set
         if self.context_use_mode == "disallow":
             object.__setattr__(self, "read_authorized", False)
@@ -233,6 +244,8 @@ class ToolDispatcher:
         self.context = context
         # Track idempotency keys for save_learner_record dedup within this dispatcher lifetime
         self._seen_idempotency: set[str] = set()
+        # Operation counter for deriving stable per-operation idempotency keys.
+        self._mutation_counter: int = 0
 
     def available_tools(self, milestone: str = "A2") -> list[str]:
         # Expose tools according to actual configured capabilities (not milestone labels).
@@ -296,6 +309,15 @@ class ToolDispatcher:
             if m and ("measure" in s.lower() or "bar" in s.lower()):
                 s = m.group(1)
             labels.append(s)
+        # Some models expand a range into every label. The resolver's contract
+        # is endpoint based, so collapse only a clearly ordered numeric list.
+        if len(labels) > 2:
+            try:
+                nums = [int(label) for label in labels]
+            except ValueError:
+                nums = []
+            if nums and all(b > a for a, b in zip(nums, nums[1:])):
+                labels = [labels[0], labels[-1]]
         staff = _coerce_null(args.get("staff"))
         if isinstance(staff, str):
             try:
@@ -309,9 +331,12 @@ class ToolDispatcher:
             if v is None:
                 return None, None
             try:
-                return Fraction(str(v)), None
+                f = Fraction(str(v))
             except Exception:
                 return None, "invalid_beat"
+            if f < 1:
+                return None, "invalid_beat"
+            return f, None
         bs_raw = args.get("beat_start")
         be_raw = args.get("beat_end")
         beat_start, bs_err = _parse_beat(bs_raw)
@@ -326,6 +351,9 @@ class ToolDispatcher:
             current_sel = self.context.resolved_selections.get(str(rel))
         elif not labels and self.context.resolved_selections:
             current_sel = list(self.context.resolved_selections.values())[-1]
+        portion = _coerce_null(args.get("portion"))
+        if portion is not None and portion not in ("first_half", "second_half"):
+            portion = None
         req = SelectionRequest(
             original_phrase=str(args.get("original_phrase", "")),
             measure_labels=tuple(labels),
@@ -334,12 +362,20 @@ class ToolDispatcher:
             beat_start=beat_start,
             beat_end=beat_end,
             relative_to=rel,
+            portion=portion,
         )
         res = resolve_selection(self.context.score, self.context.score_revision, req, current_selection=current_sel)
         if isinstance(res, Ambiguity):
             return {"status": "ambiguous", "reason": res.reason, "candidates": [c.to_dict() for c in res.candidates]}
         # Store handle
         self.context.resolved_selections[res.selection_handle] = res
+        # Bind mutation authorization to selections resolved in this authorized request.
+        if getattr(self.context, "difficulty_authorized", False):
+            hs = getattr(self.context, "authorized_selection_handles", None)
+            if hs is None:
+                hs = set()
+                object.__setattr__(self.context, "authorized_selection_handles", hs)
+            hs.add(res.selection_handle)
         return {"status": "resolved", "selection": res.to_dict()}
 
     def _exec_inspect_selection(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -382,6 +418,15 @@ class ToolDispatcher:
                 self.context.occurrence_run[o.occurrence_id] = view.analysis_run_id
         except Exception:
             pass
+        # Bound retained runs deliberately.
+        try:
+            while len(self.context.analysis_runs) > 20:
+                old_rid = next(iter(self.context.analysis_runs))
+                del self.context.analysis_runs[old_rid]
+                for k in [k for k, v in self.context.occurrence_run.items() if v == old_rid]:
+                    del self.context.occurrence_run[k]
+        except Exception:
+            pass
         return {"status": view.status, "view": view.to_dict()}
 
     def _exec_get_object_evidence(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -421,7 +466,7 @@ class ToolDispatcher:
         missing: list[str] = []
         out: list[dict[str, Any]] = []
         for oid in ids:
-            if oid not in allowed_ids and oid not in occ_map:
+            if oid not in allowed_ids:
                 missing.append(oid)
                 continue
             obj = occ_map.get(oid)
@@ -466,11 +511,10 @@ class ToolDispatcher:
             return {"error": "saving learner context not authorized for this request", "code": "unauthorized_write"}
         # Bind source message to actual request; ignore model-supplied provenance.
         source_message_id = self.context.request_id or self.context.session_id or "unknown_request"
-        # Idempotency identifies an operation/request, not permanently dedup identical text.
-        idem = args.get("idempotency_key")
-        if not idem:
-            base = f"{self.context.request_id or self.context.session_id or 'unknown_request'}:save_learner_record"
-            idem = base
+        # Derive idempotency entirely in application code: stable request identity
+        # plus a deterministic per-operation counter. Model-supplied keys ignored.
+        self._mutation_counter += 1
+        idem = f"{self.context.request_id or self.context.session_id or 'unknown_request'}:save_learner_record:{self._mutation_counter}"
         if idem in self._seen_idempotency:
             return {"status": "duplicate", "detail": "idempotency key already seen"}
         try:
@@ -497,6 +541,9 @@ class ToolDispatcher:
             return {"error": "no_store", "code": "no_store"}
         if not self.context.revise_authorized:
             return {"error": "revising learner context not authorized", "code": "unauthorized_write"}
+        auth_ids = getattr(self.context, "authorized_record_ids", set()) or set()
+        if auth_ids and str(args.get("record_id")) not in auth_ids:
+            return {"error": "mutation target not authorized for this request", "code": "unauthorized_target"}
         try:
             rec = self.context.learner_store.revise(self.context.user_id, str(args["record_id"]), str(args["new_text"]), session_id=self.context.session_id)
         except KeyError:
@@ -508,6 +555,9 @@ class ToolDispatcher:
             return {"error": "no_store", "code": "no_store"}
         if not self.context.delete_authorized:
             return {"error": "deleting learner context not authorized", "code": "unauthorized_write"}
+        auth_ids = getattr(self.context, "authorized_record_ids", set()) or set()
+        if auth_ids and str(args.get("record_id")) not in auth_ids:
+            return {"error": "mutation target not authorized for this request", "code": "unauthorized_target"}
         try:
             self.context.learner_store.delete(self.context.user_id, str(args["record_id"]), session_id=self.context.session_id)
         except KeyError:
@@ -527,7 +577,10 @@ class ToolDispatcher:
             return {"error": "difficulty store unavailable", "code": "no_store"}
         if not self.context.difficulty_authorized:
             return {"error": "difficulty annotation not authorized", "code": "unauthorized_write"}
+        auth_handles = getattr(self.context, "authorized_selection_handles", set()) or set()
         handle = str(args["selection_handle"])
+        if auth_handles and handle not in auth_handles:
+            return {"error": "mutation target not authorized for this request", "code": "unauthorized_target"}
         sel = self.context.resolved_selections.get(handle)
         if sel is None:
             return {"error": f"unknown selection_handle {handle!r}", "code": "unknown_selection"}
@@ -564,6 +617,8 @@ class ToolDispatcher:
             if OBJECT_CATEGORY.get(kind) == "deprecated_physical":
                 return {"error": f"blocked kind {kind!r}", "code": "blocked_kind"}
         # Validate kind parser fallback — keep store as is
+        self._mutation_counter += 1
+        _diff_idem = f"{self.context.request_id or self.context.session_id or 'unknown_request'}:flag_difficulty:{self._mutation_counter}"
         try:
             from gradus.learner_context.difficulty_store import DifficultyAnnotationError
 
@@ -579,7 +634,7 @@ class ToolDispatcher:
                 target_occurrence_id=occ,
                 target_component_id=args.get("target_component_id"),
                 basis=str(args.get("basis", "subjective")),
-                idempotency_key=args.get("idempotency_key"),
+                idempotency_key=_diff_idem,
             )
         except Exception as exc:
             return {"error": str(exc), "code": "validation_failed"}
@@ -597,6 +652,9 @@ class ToolDispatcher:
             return {"error": "no_store", "code": "no_store"}
         if not self.context.difficulty_authorized:
             return {"error": "difficulty annotation not authorized", "code": "unauthorized_write"}
+        auth_ids = getattr(self.context, "authorized_difficulty_ids", set()) or set()
+        if auth_ids and str(args.get("annotation_id")) not in auth_ids:
+            return {"error": "mutation target not authorized for this request", "code": "unauthorized_target"}
         try:
             self.context.difficulty_store.delete(self.context.user_id, str(args["annotation_id"]))
         except KeyError:
@@ -608,6 +666,9 @@ class ToolDispatcher:
             return {"error": "no_store", "code": "no_store"}
         if not self.context.difficulty_authorized:
             return {"error": "difficulty annotation not authorized", "code": "unauthorized_write"}
+        auth_ids = getattr(self.context, "authorized_difficulty_ids", set()) or set()
+        if auth_ids and str(args.get("annotation_id")) not in auth_ids:
+            return {"error": "mutation target not authorized for this request", "code": "unauthorized_target"}
         try:
             ann = self.context.difficulty_store.revise(self.context.user_id, str(args["annotation_id"]), str(args["new_text"]), args.get("new_kind"))
         except KeyError:

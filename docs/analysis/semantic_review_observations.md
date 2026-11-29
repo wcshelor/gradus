@@ -559,3 +559,42 @@ independent object, an attribute of a melodic line, or a more neutral figure
 label remains open. Contrast this slow example with rapid alternation and
 explicitly notated ornaments before choosing a policy.
 No detector or label changes made in response to this observation.
+
+
+### OBS-21 — mm.19–28: a transition hotspot and nonlocal repeated chords
+
+User observation (2026-11-27): mm. 19–24 build in a crescendo, with long
+left-hand bass entries under an octave-doubled melody and inner voices;
+mm. 25–26 are high delicate rolled chords at the peak and through the
+diminuendo; m. 27 begins a new arpeggiated texture. The graph's mm. 26–27
+highlight straddles these different tasks, so it should not be the first
+isolated practice excerpt. The user also hears no meaningful recurring-chord
+practice object in the snippet despite repeated-chord bubbles being offered.
+
+Fresh source: `data/scores/reference/debussy_clair-de-lune.musicxml` through
+`build_score_ir`, `build_semantic_bundle`, and the current dashboard/analysis
+view and idea selector. Adjacent two-measure graph composite values are
+0.286 (mm. 25–26), 0.426 (mm. 26–27) and 0.382 (mm. 27–28). The central
+window combines m. 26 chord span/register and diminuendo evidence with m. 27
+short-note and coordination signals; it ranks second among five graph peaks.
+This explains the selection algorithm, not a pianist-approved boundary.
+
+The four `repeated_chord_accompaniment` occurrences overlapping the mm. 26–27
+analysis view have zero constituent events in that selection. One spans
+attacks in mm. 1, 9, 35, 36, 56 and 59. The detector groups matching pitch
+sets at distant locations without enforcing local recurrence or a repeated
+rhythmic profile; the view uses broad span overlap; and the practice-idea
+selector ignores the recorded `accompaniment_role_unresolved` caveat. The
+bubble UI removes that caveat in its friendly label. The full chain creates
+an apparently local “Repeating chord pattern” without local evidence. The
+underlying four occurrences should not be interpreted as findings for
+mm. 19–28. See `docs/assistant_demo_passage_discussion.md` for the local
+object-family counts and teaching context.
+
+Candidate general policy: distinguish a high-scoring graph window from a
+section-aware practice entry point, and require selected constituent events
+and bounded recurrence before promoting a repeated-chord candidate. Preserve
+full event identities and unresolved-role diagnostics. The minimum local span,
+rhythmic equivalence rule, and whether a resolved repetition is a top-level
+Practice Object remain open decisions. No detector or UI change was made
+for this observation.

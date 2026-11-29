@@ -31,19 +31,27 @@ class Ambiguity:
 
 # Helpers to extract measure label range from text when SelectionRequest not
 # already populated. This covers fallback parsing inside adapter.
+_LABEL = r"\d+[A-Za-z]?(?:\.\d+)?"
+_RANGE_SEPARATOR = r"(?:through|thru|to|until|up\s+to|[-\u2010-\u2015])"
 _MEASURE_RANGE_RE = re.compile(
-    r"measures?\s*([0-9A-Za-z\-\.\u2013]+)\s*(?:through|to|thru|-|–|—)\s*([0-9A-Za-z\-\.]+)",
+    rf"\b(?:measures?|mm?\.?|bars?)\s*(?:from\s+)?({_LABEL})\s*{_RANGE_SEPARATOR}\s*({_LABEL})\b",
     re.IGNORECASE,
 )
-_SINGLE_MEASURE_RE = re.compile(r"measure[s]?\s*([0-9A-Za-z\-\.]+)\b", re.IGNORECASE)
-# For "bars 11-12" synonym
-_BARS_RE = re.compile(r"bars?\s*([0-9A-Za-z\-\.]+)\s*(?:through|to|-|–)\s*([0-9A-Za-z\-\.]+)", re.IGNORECASE)
+# A bare numeric range is accepted when the user has not marked a different
+# numeric unit (for example beats); callers still validate labels against score.
+_BARE_RANGE_RE = re.compile(rf"\b({_LABEL})\s*{_RANGE_SEPARATOR}\s*({_LABEL})\b", re.IGNORECASE)
+_SINGLE_MEASURE_RE = re.compile(rf"\b(?:measure|bar|m)\.?\s*({_LABEL})\b", re.IGNORECASE)
 
 
 def parse_measure_labels_from_text(text: str) -> tuple[str, ...] | None:
-    """Extract inclusive measure label pair from free text, if any."""
-    for pat in (_MEASURE_RANGE_RE, _BARS_RE):
-        m = pat.search(text)
+    """Extract inclusive measure endpoints from common natural phrasing."""
+    m = _MEASURE_RANGE_RE.search(text)
+    if m:
+        return (m.group(1).strip(), m.group(2).strip())
+    # A range without an explicit unit is useful in requests like “15 to 20”.
+    # Avoid misreading beat ranges or years as measure selections.
+    if not re.search(r"\b(?:beat|beats|page|pages)\b", text, re.IGNORECASE):
+        m = _BARE_RANGE_RE.search(text)
         if m:
             return (m.group(1).strip(), m.group(2).strip())
     m = _SINGLE_MEASURE_RE.search(text)
@@ -160,6 +168,14 @@ def resolve_selection(
                 assumptions.append(f"beat_end={request.beat_end}")
             if start_off >= end_off:
                 return Ambiguity(reason="beat limits produce empty interval", candidates=())
+        if request.portion in ("first_half", "second_half"):
+            _mid = (start_off + end_off) / 2
+            if request.portion == "first_half":
+                end_off = _mid
+            else:
+                start_off = _mid
+            if start_off >= end_off:
+                return Ambiguity(reason="portion produces empty interval", candidates=())
         canonical = tuple(m.measure_number for m in selected)
         handle = f"sel_{start_idx}_{end_idx}"
         if filters:
@@ -168,6 +184,9 @@ def resolve_selection(
             filters["beat_start"] = str(request.beat_start)
         if request.beat_end is not None:
             filters["beat_end"] = str(request.beat_end)
+        if request.portion is not None:
+            filters["portion"] = request.portion
+            assumptions.append(f"portion={request.portion}")
         return ResolvedSelection(
             score_revision=score_revision,
             canonical_measure_ids=canonical,
@@ -317,6 +336,18 @@ def resolve_selection(
             assumptions.append(f"beat_unit={unit}")
         if start_off >= end_off:
             return Ambiguity(reason="beat limits produce empty interval", candidates=())
+
+    if request.portion in ("first_half", "second_half"):
+        _mid = (start_off + end_off) / 2
+        if request.portion == "first_half":
+            end_off = _mid
+        else:
+            start_off = _mid
+        if start_off >= end_off:
+            return Ambiguity(reason="portion produces empty interval", candidates=())
+        assumptions.append(f"portion={request.portion}")
+        filters = dict(filters)
+        filters["portion"] = request.portion
 
     handle = f"sel_{start_idx}_{end_idx}"
     if filters:
