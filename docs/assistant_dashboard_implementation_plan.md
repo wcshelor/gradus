@@ -11,38 +11,110 @@ pass must leave the app runnable, preserve unrelated working-tree changes, and
 update this document and the implementation status with what actually shipped.
 Do not ask one agent to implement every phase at once.
 
-## Product flow
+## Score-centered target flow
 
 ```text
 Piece library
-  -> choose an analyzed piece, or add a piece
-  -> Analyze
-  -> piece dashboard (difficulty graph first)
-  -> choose a graph moment or enter a measure range
-  -> inspect the score and its selectable MusicalObjects
-  -> inspect exercises for the active object selection
-  -> ask the contextual teacher at any point
+  -> choose a piece
+  -> readable, scrollable PDF opens while analysis runs in the background
+  -> corner progress overlay reports real analysis status
+  -> after analysis, click a measure spanning both staves
+  -> transition to a page-independent horizontal practice view
+  -> expand contiguously or shift the selected range
+  -> close to return to the same PDF position
 ```
 
-The dashboard is the main control surface. Chat is a persistent, contextual
-side panel, not the mechanism users must use to select a piece or passage.
+The score is the main control surface. The graph remains available as a
+secondary view. The complete Walkthrough Workshop, layer selection and fingering
+entry are future work. Chat should remain contextual, but its final placement in
+the score-first flow is not part of the current UI slice.
 
-## Non-LLM demo simplification and progress (this pass)
+## Score-centered implementation track (Beads epic `gradus-ad2`)
 
-The piece library shows title, composer, and measure count without a raw
-measure-label list. The dashboard puts the compact start/end measure control
-directly under the graph and legend; hotspot clicks fill those inputs and use
-the same `/api/passage/select` path as manual entry, then render notation and
-scroll to it automatically. The separate "Notation & Practice Objects",
-"Clear selection", "Load reviewed example", "Hotspot N" detail, and duplicate
-"Passage selection" controls are gone from the normal UI while their backend
-compatibility remains.
+| Beads task | Deliverable | Current verified state |
+| --- | --- | --- |
+| `gradus-ad2.1` | Deterministic MXL/MusicXML PDF and canonical measure geometry | **Complete.** Verovio renders the PDF and `gradus.measure_geometry.v1`; see [PDF rendering and geometry](analysis/score_pdf_rendering.md). |
+| `gradus-ad2.2` | Piece list opens score immediately; analysis runs in background | **Complete.** Add New Piece remains supported; PDF and analysis errors are visible. |
+| `gradus-ad2.3` | Corner progress and readiness gate | **Complete.** Uses real tracker status; measure interaction waits for both analysis and geometry. |
+| `gradus-ad2.4` | Both-staff measure targets and flagged cues | **Complete.** Canonical, page-aware placements; subtle hover and restrained difficult-passage cues. |
+| `gradus-ad2.5` | Transition to horizontal practice view | **Implemented, pending live review.** Click opens a page-independent horizontal SVG-measure workspace with subdued context measures, animated transition, reduced-motion support and keyboard close. |
+| `gradus-ad2.6` | Contiguous expansion and fixed-size range navigation | **Implemented, pending live review.** Plus controls extend either edge; arrows shift the complete range and disable at piece boundaries. |
+| `gradus-ad2.7` | Return to source location and preserve annotations | **Implemented, pending live review.** X/Escape closes the overlay and restores the score viewport offsets; engraved source notation stays untouched. Learner-annotation persistence remains future work. |
+| `gradus-ad2.8` | Difficult-passage walkthrough and documentation/review | **Documentation updated; browser review remains.** Exact Clair de lune cases and a repeatable visual review are listed below. |
 
-Analyze now streams named, monotonic stages from
+### Clair de lune visual acceptance walkthrough
+
+Use the registered Clair de lune score `debussy_clair_de_lune` and the current
+renderer geometry. The reference render has 72 measures across six pages. These
+cases exercise known difficult material and layout boundaries:
+
+| Case | Measures | Why this case matters |
+| --- | --- | --- |
+| Ordinary measure | m. 5 | Baseline selection and close without a flagged cue. |
+| Flagged passage | mm. 11–12 | Reviewed difficult case; crosses a system boundary on page 1. |
+| Flagged passage | mm. 27–28 | Reviewed difficult case; verify the flagged cue and multi-measure expansion. |
+| Page boundary | mm. 17–18 | Adjacent measures move from page 1 to page 2; focused framing must stay continuous. |
+| First measure | m. 1 | Previous-arrow and left-expansion controls must be disabled. |
+| Final measure | m. 72 | Next-arrow and right-expansion controls must be disabled. |
+
+Repeatable review sequence:
+
+1. Open the piece library, choose Clair de lune, and confirm the vector score is
+   readable before analysis finishes. Verify the corner progress follows real
+   analysis events and measure targets activate only after readiness.
+2. Click m. 5, inspect both-staff selection, view the focused transition, and
+   close with X. Repeat with Escape and confirm the original score scroll
+   position is restored.
+3. Click m. 11 or m. 12 and confirm the focused measure crop is not clipped by
+   the system boundary. Verify the flagged cue appears when the selected range
+   intersects an analyzed flagged measure.
+4. Start at m. 27, expand right to m. 28, then shift the two-measure range in
+   both directions. Confirm the range length stays two and measures stay
+   contiguous. Expand once across the m. 17–18 page boundary and confirm no page
+   seam appears in the horizontal workspace.
+5. Open m. 1 and m. 72 separately. Confirm endpoint controls disable without
+   wrapping. Expand at the endpoints and confirm expansion also disables.
+6. Scroll the score to a nonzero horizontal position, open a measure, navigate
+   or expand, then close. Confirm the same score position and source notation
+   return.
+
+The focused score GUI consumes geometry and analysis state; canonical selection
+and analysis remain server-owned. This review verifies that separation through
+visible behavior, not by duplicating backend calculations in the browser. The
+full color-coded object breakdown, Walkthrough Workshop, fingerings, and
+learner-owned annotation persistence are not acceptance criteria for this
+visual slice.
+
+Live review performed 2026-12-06 in Chrome 152 at 1000×700 CSS px (DPR 2)
+against the main-checkout demo. Verified: piece library → Clair de lune opens a
+six-page vector score with 72 two-staff measure targets; analysis reaches
+readiness; m.5 and m.11 crop inside page/system bounds; mm.27–28 expand and
+shift without changing length; mm.17–18 cross the page boundary without a seam;
+m.1/m.72 disable the correct arrows and expansion edges; Escape and X close;
+and a nonzero score scroll position returns after close. The review found and
+fixed one sizing defect: expanded selections overflowed the strip and selected
+cards rendered at different heights. Selected cards now share a fitted height
+and stay inside the horizontal strip. Automated coverage for the layout and
+open/close round trip is in `tests/unit/test_assistant_practice_focus.py`.
+
+The graph-first dashboard phases below describe reusable components and earlier
+integration work; they no longer define the main user flow. Implement the open
+score-centered tasks in dependency order. Backend analysis work can proceed
+alongside the GUI where both sides use the existing PDF/geometry and
+revision-bound analysis contracts.
+
+## Existing graph-first dashboard foundation
+
+The graph dashboard remains implemented and useful as a secondary analysis
+surface. It includes canonical measure controls, hotspot-driven passage
+selection, notation rendering and practice-object components. These controls
+are not the main entry point in the new score-first flow.
+
+The analysis pipeline streams named, monotonic stages from
 `POST /api/analysis/stream`; see [the progress contract](assistant_analysis_progress.md)
-for event fields, real boundaries, cached stages, and failure behavior.
-`POST /api/piece/select` is selection-only so the analysis run does the full
-pipeline once.
+for event fields, real boundaries, cached stages, and failure behavior. The
+score-first piece-open path reuses these analysis stages and does not require an
+Analyze button.
 
 ## Shared requirements for every phase
 
@@ -103,38 +175,13 @@ PYTHONPATH=src:. python scripts/assistant_demo.py --server --port 8765
 - Starting with port `0` prints a usable URL.
 - A stopped server releases its port and can be restarted.
 
-## Phase 1 — Piece library and explicit analysis entry
+## Phase 1 — Original piece library and explicit analysis entry (superseded)
 
-**Current starting point:** `PieceCatalog` and `/api/pieces` plus
-`/api/piece/select` already exist. The current HTML selects and preloads a piece
-immediately and then places chat beside the selection. Inspect these paths
-before changing them; this phase changes the user flow, not the score parser.
-
-**Tasks**
-
-1. Make the first screen a focused piece-library view: dropdown of available
-   analyzed pieces, brief piece metadata, and a clearly labeled **Add New
-   Piece** button below it.
-2. Selecting a dropdown item only selects it. It must not jump to the analysis
-   dashboard before the user presses **Analyze**.
-3. Define the first supported “Add New Piece” path using existing import
-   capabilities. For the local demo, prefer a file picker for supported
-   MusicXML formats; report unsupported/corrupt files clearly. Preserve source
-   provenance and do not copy restricted scores into tracked repository data.
-4. Show useful loading/progress and failure states while a piece is loaded and
-   analyzed. Disable duplicate submissions while a request is in flight.
-5. Keep current piece, revision, and analysis run in session state when moving
-   to the dashboard.
-
-**Acceptance gate**
-
-- Initial view contains the piece dropdown and **Add New Piece**, without the
-  chat-first layout.
-- Choosing a piece does not analyze/navigate until **Analyze** is activated.
-- Both a prelisted piece and a valid newly added local piece can reach the
-  dashboard; invalid input produces an actionable error.
-- Returning to a piece does not silently reuse stale analysis after its source
-  revision changes.
+This graph-first interaction has been superseded by the score-first flow in
+`gradus-ad2.2`. The current implementation opens a selected piece directly into
+its PDF and starts or attaches to analysis in the background. The piece list,
+Add New Piece import, source provenance and actionable error handling remain
+requirements; a separate Analyze button is no longer part of the main flow.
 
 ## Phase 2 — Shared dashboard analysis payload
 
@@ -333,7 +380,7 @@ For each pass, the implementation agent should:
 | Phase | Deliverable | Status |
 | --- | --- | --- |
 | 0 | Reliable local startup and port behavior | Complete: `scripts/assistant_demo.py` uses repo bootstrap; `src/gradus/app/assistant_server.py` binds with port 0 support, prints URL, detects existing Gradus via `/api/health`, reports conflicts safely, shuts down cleanly. Tests: `tests/unit/test_assistant_server_startup.py` (4 passed) plus `tests/unit/test_assistant_gui.py` (4 passed). |
-| 1 | Piece library, Add New Piece, explicit Analyze transition | Complete: `src/gradus/app/assistant_server.py` now opens on a piece-library view with dropdown metadata, disabled Analyze until selection, Add New Piece file upload, loading/error states, and explicit Analyze transition; `PieceCatalog.add_uploaded` supports MusicXML uploads. Tests: `tests/unit/test_assistant_piece_library.py` (3 passed) plus server/GUI tests. |
+| 1 | Original piece library and explicit Analyze transition | Superseded by score-first Beads task `gradus-ad2.2`: selecting a piece now opens its PDF and starts or attaches to background analysis. Add New Piece/import remains available. |
 | 2 | Revision-bound shared dashboard analysis payload | Complete: `src/gradus/assistant/dashboard_analysis.py` assembles score revision, analysis run, measures, graph samples, graph/aspect series, average series, hotspots, objects, diagnostics; `build_analysis_view` now populates `graph_samples`/`hotspots`; server exposes `/api/analysis` (aliases `/api/dashboard`, `/api/workspace`) with stale-revision flag. Tests: `tests/unit/test_assistant_gui.py`, `tests/unit/test_assistant_a0_a1.py` (round-trip) plus direct serialization checks. |
 | 3 | Graph-first dashboard, aspect toggles, manual passage fields | Complete: dashboard renders difficulty graph (average by default + dimension checkboxes), clickable hotspot regions, editable start/end measure fields with canonical resolution and nearby-measure context, stale-response guarding, and `/api/passage/select`. JS syntax validated via node. Tests: server startup/GUI/piece library/passage contract. |
 | 4 | Rendered score, object colors, selectable callouts | Complete: object callout list with stable color mapping, multi-select, `/api/notation/object` renders SVG via Verovio with diagnostics; side-list fallback (no misleading connectors). |

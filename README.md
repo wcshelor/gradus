@@ -76,9 +76,8 @@ ScoreAnalyzer integration also requires the `php` executable when that corpus
 is present. No `--deselect`, `--ignore`, `-k` filtering, or other exclusion is
 part of the normal workflow.
 
-Task Box verification (`.taskbox/project-policy.json`, which must be tracked
-in Git and is ready to add) runs this same full suite via the repository
-`.venv` executable. That absolute
+Task Box verification (`.taskbox/project-policy.json`, tracked in Git) runs
+the same full suite with the repository `.venv` executable. That absolute
 `.venv` path is machine-local: on a machine without
 `/Users/campshelor/repos/gradus/.venv`, recreate an equivalent Python 3.12+
 environment with the `dev` extras (commands above) and point the policy check
@@ -95,14 +94,29 @@ python scripts/review_score_understanding.py --all-clair
 Run from the repository root:
 
 ```bash
-python scripts/serve_practice_demo.py
+python scripts/demo.py
 ```
+
+The main demo is the polished, user-facing experience. For lightweight internal
+experiments with the analysis and musical-object system, run the simpler
+development test bench:
+
+```bash
+python scripts/demo_dev.py
+```
+
+The development test bench opens Clair de lune by default and uses port 8766 so
+it can run alongside the main demo. Choose another catalog piece with
+`--piece PIECE_ID`.
 
 The command prints a usable URL, default `http://127.0.0.1:8765`, and opens it
 in Brave Browser after the server is ready. Stop the server with Ctrl+C. Use
 `--no-open` to suppress browser launch, `--port 8766` for a different port, or
 `--port 0` for an OS-assigned port. The equivalent option on the general demo entry point is
-`PYTHONPATH=src:. python scripts/assistant_demo.py --server --port 8765`. If the requested port is already occupied, the second copy does
+`PYTHONPATH=src:. python scripts/assistant_demo.py --server --port 8765`. Both
+demo scripts automatically restart under the repository `.venv/bin/python` if
+the launching interpreter cannot parse MusicXML (for example a broken `expat`
+or missing `partitura`); you can also invoke that interpreter directly. If the requested port is already occupied, the second copy does
 not terminate anything: it reports the existing Gradus URL when the listener is
 this demo, otherwise it reports the address/port and safe next steps.
 

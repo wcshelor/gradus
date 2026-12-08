@@ -8,6 +8,7 @@ blocked/caveated.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -350,6 +351,15 @@ TEMPORAL_FEATURE_IDS = (
 )
 
 
+# Fixed sub-windows of one aspect-profile analysis, by real work done.
+_ANALYZE_PHASE_WINDOWS: dict[str, tuple[float, float]] = {
+    "aspects": (0.00, 0.12),
+    "temporal": (0.12, 0.88),
+    "graph": (0.88, 0.97),
+    "payload": (0.97, 1.00),
+}
+
+
 def _summarize_feature(record) -> dict:
     """Lightweight summary for one FeatureRecord."""
     return {
@@ -385,7 +395,21 @@ class DifficultyAspectsProfile:
     profile_id = "difficulty_aspects"
     profile_version = "1"
 
-    def analyze(self, extraction, options=None):
+    def analyze(
+        self,
+        extraction,
+        options=None,
+        *,
+        detail_callback: Callable[[str, float], None] | None = None,
+    ):
+        """Build the aspect profile, optionally reporting completed sub-steps."""
+
+        def _phase(name: str, label: str, fraction: float = 1.0) -> None:
+            if detail_callback is None:
+                return
+            floor, ceiling = _ANALYZE_PHASE_WINDOWS[name]
+            detail_callback(label, floor + (ceiling - floor) * min(1.0, max(0.0, fraction)))
+
         # Reuse existing runtime FeatureRecords already produced by extract_all
         features = list(extraction.features)
 
@@ -441,8 +465,14 @@ class DifficultyAspectsProfile:
                 aspect_payload["is_caveated"] = True
             aspects_payload.append(aspect_payload)
 
+        _phase("aspects", "Grouping difficulty aspects")
+
         # Temporal aspect series, composite and hotspots
-        temporal = _build_temporal_aspect_data(extraction, options)
+        temporal = _build_temporal_aspect_data(
+            extraction,
+            options,
+            detail_callback=lambda label, fraction: _phase("temporal", label, fraction),
+        )
 
         payload = {
             "profile_id": self.profile_id,
@@ -774,11 +804,19 @@ class DifficultyAspectsProfile:
                 # Graph layer is additive; do not fail primary profile if it errors
                 payload["front_graph_taxonomy_error"] = str(_graph_exc)
                 payload["graph_taxonomy_error"] = str(_graph_exc)
+        if temporal is not None:
+            _phase("graph", "Building difficulty graph")
 
+        _phase("payload", "Assembling difficulty aspects")
         return DifficultyAspectsResult(payload)
 
 
-def _build_temporal_aspect_data(extraction, options=None):
+def _build_temporal_aspect_data(
+    extraction,
+    options=None,
+    *,
+    detail_callback: Callable[[str, float], None] | None = None,
+):
     """Build per-aspect temporal series, composite and aspect-ranked hotspots.
 
     Returns dict with regions, series, composite, hotspots or None if no measures.
@@ -844,7 +882,7 @@ def _build_temporal_aspect_data(extraction, options=None):
         overview_mode=True,
     )
     try:
-        profile = build_difficulty_profile(score, config)
+        profile = build_difficulty_profile(score, config, stage_callback=detail_callback)
     except Exception:
         return None
 

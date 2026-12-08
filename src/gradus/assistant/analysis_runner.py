@@ -95,13 +95,20 @@ def run_piece_analysis(
         revision = rec.revision or active_registry.register(score).revision
 
         tracker.emit("score_understanding", "active")
+
+        def on_bundle_step(label: str, fraction: float) -> None:
+            tracker.report_detail("score_understanding", label, fraction)
+
         bundle_was_cached = catalog.has_cached_bundle(pid)
-        rec = catalog.preanalyze(pid)
+        rec = catalog.preanalyze(pid, progress=on_bundle_step)
         tracker.emit(
             "score_understanding",
             "cached" if bundle_was_cached else "completed",
             cached=bundle_was_cached,
         )
+
+        def on_difficulty_step(label: str, fraction: float) -> None:
+            tracker.report_detail("difficulty_calculation", label, fraction)
 
         def on_stage(marker: str) -> None:
             if marker == "difficulty_started":
@@ -123,6 +130,7 @@ def run_piece_analysis(
             source_path=source_path if source_path is not None else str(rec.source_path),
             analysis_run_id=tracker.run_id,
             stage_callback=on_stage,
+            detail_callback=on_difficulty_step,
         )
         # Serialize the dashboard payload here; callers report completion only
         # after they have consumed it (see PieceAnalysisResult.complete).

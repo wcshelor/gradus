@@ -44,18 +44,36 @@ A progress event contains:
 
 | Index | Stage | Boundary | Real work |
 | --- | --- | --- | --- |
-| 0 | `loading_score` | 0.15 | MusicXML/MXL document read. |
-| 1 | `normalizing_score` | 0.30 | `build_score_ir` and score revision registration. |
-| 2 | `score_understanding` | 0.55 | `build_semantic_bundle` (MusicalObject occurrences). |
-| 3 | `difficulty_calculation` | 0.80 | Canonical feature/aspect/graph computation. |
+| 0 | `loading_score` | 0.00 | MusicXML/MXL document read. |
+| 1 | `normalizing_score` | 0.00 | `build_score_ir` and score revision registration. |
+| 2 | `score_understanding` | 0.70 | `build_semantic_bundle` (MusicalObject occurrences). |
+| 3 | `difficulty_calculation` | 0.85 | Canonical feature/aspect/graph computation. |
 | 4 | `dashboard_preparation` | 0.95 | Graph samples, hotspots, objects, payload assembly. |
 | 5 | `complete` | 1.00 | Dashboard payload fully serialized and ready. |
 
-An `active` event reports the **last completed** boundary, never a timer-based
-interpolation. A `completed` or `cached` event advances to that stage's
-boundary. The server and the browser both clamp to a monotonic, non-decreasing
-value. Only the `complete` stage reaches 1.0, and it is emitted after the
-dashboard payload has been prepared.
+Loading and normalization normally finish in a fraction of a second, so their
+boundaries are both 0.00: they still emit milestones for traceability, but they
+do not consume any of the bar's percentage or animation. The bar starts moving
+with `score_understanding`, the first stage that represents substantial work.
+
+An `active` event from `emit()` reports the **last completed** boundary, never a
+timer-based interpolation. A `completed` or `cached` event advances to that
+stage's boundary. The server and the browser both clamp to a monotonic,
+non-decreasing value. Only the `complete` stage reaches 1.0, and it is emitted
+after the dashboard payload has been prepared.
+
+Long stages can additionally emit `active` **detail** events from
+`AnalysisProgressTracker.report_detail()`. Each one represents a named sub-step
+that has actually finished (for example one derived-token detector or one
+musical-object detector), and its percentage stays within the current stage's
+boundary window, at most reaching its end. Details are never time-based, never
+go backwards, and
+never advance a stage to its boundary; they only make visible the work already
+done between boundaries. The `score_understanding` stage reports event-table,
+token, gesture, object-detector, component, passage and validation sub-steps.
+The `difficulty_calculation` stage reports notation features, score summaries,
+aspect grouping, per-region and per-feature difficulty passes, graph and
+payload sub-steps.
 
 ## Cached and failed work
 

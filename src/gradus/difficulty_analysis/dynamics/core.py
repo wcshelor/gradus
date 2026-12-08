@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from math import isfinite
@@ -55,29 +56,61 @@ def run_difficulty_dynamics(config: DifficultyDynamicsConfig) -> tuple[ScoreIR, 
     return score, profile
 
 
-def build_difficulty_profile(score: ScoreIR, config: DifficultyDynamicsConfig) -> DifficultyProfile:
+def build_difficulty_profile(
+    score: ScoreIR,
+    config: DifficultyDynamicsConfig,
+    *,
+    stage_callback: Callable[[str, float], None] | None = None,
+) -> DifficultyProfile:
+    """Build difficulty dynamics, optionally reporting real sub-steps.
+
+    ``stage_callback`` receives (label, fraction) after a region is extracted or
+    a feature series is built. The fraction is the share of this function's own
+    steps that have finished; nothing is reported on a timer.
+    """
     regions = _build_regions(score, config)
-    # Extract once per region, shared by every feature track.
-    regional_records = [
-        extract_all(select_region(score, region) if config.overview_mode else _slice_score_to_region(score, region))
-        for region in regions
-    ]
-    contextual_movement_records = None
-    if (
+    use_context = bool(
         config.overview_mode
         and config.window.kind == "measure"
         and int(config.window.size) == 1
-    ):
-        contextual_movement_records = [
-            extract_all(_select_region_with_incoming_context(score, region))
-            for region in regions
-        ]
+    )
+    feature_ids = tuple(config.feature_ids)
+    total_steps = max(
+        1,
+        len(regions) * (2 if use_context else 1)
+        + len(feature_ids)
+        + (2 + (1 if config.composite.enabled else 0)),
+    )
+    completed = 0
+
+    def _step(label: str) -> None:
+        nonlocal completed
+        completed += 1
+        if stage_callback is not None:
+            stage_callback(label, completed / total_steps)
+
+    # Extract once per region, shared by every feature track.
+    regional_records = []
+    for region in regions:
+        regional_records.append(
+            extract_all(select_region(score, region) if config.overview_mode else _slice_score_to_region(score, region))
+        )
+        _step("Preparing difficulty windows")
+
+    contextual_movement_records = None
+    if use_context:
+        contextual_movement_records = []
+        for region in regions:
+            contextual_movement_records.append(
+                extract_all(_select_region_with_incoming_context(score, region))
+            )
+            _step("Adding incoming context")
 
     feature_series: dict[str, TemporalFeatureSeries] = {}
     feature_availability: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
 
-    for feature_id in config.feature_ids:
+    for index, feature_id in enumerate(feature_ids, 1):
         records = (
             contextual_movement_records
             if contextual_movement_records is not None and feature_id.startswith("leaps.")
@@ -91,18 +124,22 @@ def build_difficulty_profile(score: ScoreIR, config: DifficultyDynamicsConfig) -
             "provenance": series.provenance,
         }
         warnings.extend(series.availability_notes)
+        _step(f"Scoring difficulty features ({index}/{len(feature_ids)})")
 
     overall_series = None
     if config.composite.enabled:
-        composite_feature_ids = config.composite.feature_ids or config.feature_ids
+        composite_feature_ids = config.composite.feature_ids or feature_ids
         overall_series = _build_composite_series(
             regions=regions,
             selected_series={feature_id: feature_series[feature_id] for feature_id in composite_feature_ids if feature_id in feature_series},
             config=config.composite,
         )
+        _step("Combining difficulty signals")
 
     passages = tuple(_collect_peak_passages(feature_series, overall_series, config.peaks))
+    _step("Finding demanding passages")
     hard_spots = tuple(_build_hotspots(passages, feature_series, config.composite))
+    _step("Ranking difficulty hotspots")
 
     return DifficultyProfile(
         schema=SCHEMA_NAME,

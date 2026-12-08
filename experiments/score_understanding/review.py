@@ -472,17 +472,13 @@ def events_to_musicxml_snippet(
                 else:
                     left_events.append(e)
         # Ensure both have at least some? If one empty, still create part with rest
-        for pid, evs, default_clef in [("P1", right_events, "G"), ("P2", left_events, "F")]:
+        # Generated review examples use standard piano clefs: RH treble, LH
+        # bass. A source clef hint or a high median pitch must not turn the LH
+        # into a second treble staff. The live demo still preserves source
+        # clefs verbatim; these snippets are reconstructions from events.
+        for pid, evs, clef_sign in [("P1", right_events, "G"), ("P2", left_events, "F")]:
             part = ET.SubElement(score, "part", id=pid)
             measure = ET.SubElement(part, "measure", number="1")
-            clef_sign = default_clef
-            if evs:
-                # try to detect from events
-                cands = [e.clef for e in evs if e.clef]
-                if cands:
-                    clef_sign = cands[0] if cands[0] in ("G","F") else default_clef
-                else:
-                    clef_sign = _clef_for_events(evs)
             _add_attributes(measure, clef_sign)
             if pid == "P1":
                 direction = ET.SubElement(measure, "direction", placement="above")

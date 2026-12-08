@@ -7,11 +7,12 @@ import sys
 from pathlib import Path
 
 try:
-    from scripts._bootstrap import add_repo_root_to_sys_path
+    from scripts._bootstrap import add_repo_root_to_sys_path, ensure_usable_python
 except ModuleNotFoundError:
-    from _bootstrap import add_repo_root_to_sys_path  # type: ignore
+    from _bootstrap import add_repo_root_to_sys_path, ensure_usable_python  # type: ignore
 
 add_repo_root_to_sys_path()
+ensure_usable_python()
 
 from gradus.assistant.contracts import AssistantRequest
 from gradus.assistant.orchestrator import Orchestrator

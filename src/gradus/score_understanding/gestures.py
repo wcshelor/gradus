@@ -11,22 +11,38 @@ and underlying event_ids.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from fractions import Fraction
 
 from .models import DerivedToken, Gesture, ScoreEvent
 
 
-def build_gestures(events: list[ScoreEvent], tokens: list[DerivedToken]) -> list[Gesture]:
-    """Group tokens into gestures. Deterministic, evidence-linked."""
+def build_gestures(
+    events: list[ScoreEvent],
+    tokens: list[DerivedToken],
+    *,
+    stage_callback: Callable[[str, float], None] | None = None,
+) -> list[Gesture]:
+    """Group tokens into gestures. Deterministic, evidence-linked.
+
+    ``stage_callback`` is optional and reports (label, fraction) after each
+    real gesture builder finishes.
+    """
+    steps = (
+        ("bass-to-chord gestures", _bass_to_chord_gestures),
+        ("melody with accompaniment gestures", _melody_with_accompaniment_gestures),
+        ("block chord landings", _block_chord_landings),
+        ("arpeggio gestures", _arpeggio_gestures),
+        ("scalar runs", _scalar_runs),
+        ("repeated-note figures", _repeated_note_figures),
+        ("cadence arrivals", _cadence_arrivals),
+        ("accompaniment patterns", _accompaniment_patterns),
+    )
     gestures: list[Gesture] = []
-    gestures.extend(_bass_to_chord_gestures(events, tokens))
-    gestures.extend(_melody_with_accompaniment_gestures(events, tokens))
-    gestures.extend(_block_chord_landings(events, tokens))
-    gestures.extend(_arpeggio_gestures(events, tokens))
-    gestures.extend(_scalar_runs(events, tokens))
-    gestures.extend(_repeated_note_figures(events, tokens))
-    gestures.extend(_cadence_arrivals(events, tokens))
-    gestures.extend(_accompaniment_patterns(events, tokens))
+    for index, (label, builder) in enumerate(steps, 1):
+        gestures.extend(builder(events, tokens))
+        if stage_callback is not None:
+            stage_callback(f"Grouping {label}", index / len(steps))
 
     gestures.sort(key=lambda g: (g.start_onset, g.kind))
     # reassign stable ids sorted order

@@ -25,7 +25,17 @@
     "allow_destructive_commands": false,
     "allow_push": false,
     "allow_merge": false,
-    "allow_publish": false
+    "allow_publish": false,
+    "allow_checkpoint_commits": false,
+    "allow_auto_agent_commits": false,
+    "allow_local_squash": false,
+    "allow_setup_automation": false,
+    "allow_cleanup": false
+  },
+  "lifecycle": {
+    "mechanical_conflicts": [],
+    "scratch_directories": [],
+    "setup_commands": []
   },
   "integration": {
     "require_review": true,

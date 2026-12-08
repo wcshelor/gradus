@@ -39,8 +39,17 @@ def _frac_str(value: Any) -> str:
     return str(value)
 
 
-def _compute_difficulty_payload(score: ScoreIR) -> tuple[dict[str, Any] | None, list[str]]:
+def _compute_difficulty_payload(
+    score: ScoreIR,
+    detail_callback: Callable[[str, float], None] | None = None,
+) -> tuple[dict[str, Any] | None, list[str]]:
     diagnostics: list[str] = []
+
+    def _report(label: str, floor: float, ceiling: float, fraction: float = 1.0) -> None:
+        if detail_callback is None:
+            return
+        detail_callback(label, floor + (ceiling - floor) * min(1.0, max(0.0, fraction)))
+
     try:
         from gradus.pipeline import ExtractionResult
         from gradus.features import extract_all
@@ -49,14 +58,21 @@ def _compute_difficulty_payload(score: ScoreIR) -> tuple[dict[str, Any] | None, 
         from gradus.difficulty_analysis.aspects import DifficultyAspectsProfile
 
         features = extract_all(score)
+        _report("Reading notation features", 0.00, 0.06)
         extraction = ExtractionResult(
             score=score,
             features=features,
             piece_summary=summarize_piece(features),
             measure_summaries=summarize_measures(features),
         )
-        profile = DifficultyAspectsProfile().analyze(extraction, None)
+        _report("Summarizing score", 0.06, 0.10)
+        profile = DifficultyAspectsProfile().analyze(
+            extraction,
+            None,
+            detail_callback=lambda label, fraction: _report(label, 0.10, 0.95, fraction),
+        )
         payload = profile.to_payload()
+        _report("Preparing difficulty payload", 0.95, 1.00)
         return payload, diagnostics
     except Exception as exc:  # pragma: no cover - defensive
         diagnostics.append(f"difficulty_analysis_error:{type(exc).__name__}:{exc}")
@@ -253,6 +269,7 @@ def build_dashboard_analysis(
     source_path: str | None = None,
     analysis_run_id: str | None = None,
     stage_callback: Callable[[str], None] | None = None,
+    detail_callback: Callable[[str, float], None] | None = None,
 ) -> DashboardAnalysis:
     if registry is None:
         registry = ScoreRegistry()
@@ -271,7 +288,9 @@ def build_dashboard_analysis(
 
     if stage_callback is not None:
         stage_callback("difficulty_started")
-    difficulty_payload, diagnostics = _compute_difficulty_payload(score)
+    difficulty_payload, diagnostics = _compute_difficulty_payload(
+        score, detail_callback=detail_callback
+    )
     if stage_callback is not None:
         stage_callback("difficulty_completed")
 

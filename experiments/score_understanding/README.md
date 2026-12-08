@@ -36,11 +36,9 @@ saved bundle JSON + debug review (from exact bundle, no re-extraction).
 
 **Thin CLIs:**
 
-- Benchmark (timing-focused, reviews off by default, explicit warmups/repetitions/profiling):
-  `python scripts/benchmark_semantic_extraction.py --input data/scores/reference/debussy_clair-de-lune.musicxml [--window-size 2 --window-step 2 --repetitions 3 --warmup 1 --profile]`
 - Generic analysis (debug reviews enabled by default, generic labels, window step defaults to size):
   `python scripts/analyze_score.py --input data/scores/reference/debussy_clair-de-lune.musicxml [--window-size 2 --window-step 3 --output-root artifacts/runs/score_analysis]`
-  Add `--timing-only` / `--no-reviews` to disable reviews. Both CLIs use `scripts._bootstrap`; orchestration lives in `experiments.score_understanding.benchmark` (no duplicated window loop).
+  Add `--timing-only` / `--no-reviews` to disable reviews. For the former benchmark-only workflow, add `--repetitions 3 --warmup 1 --profile`; orchestration lives in `experiments.score_understanding.benchmark` (no duplicated window loop).
 
 ## Windowed semantic extraction benchmark (`benchmark.py`)
 
@@ -48,8 +46,8 @@ saved bundle JSON + debug review (from exact bundle, no re-extraction).
 non-overlapping two-measure window of a MusicXML/MXL score (default Clair de lune).
 It loads the score once, normalizes once to `ScoreIR`, builds `MeasureWindowSpec(size=2, step=2, include_partial_final=True)` regions, selects each window via `select_region` with attack-based policy, and calls the full `build_semantic_bundle` independently per window. Serialization and profiling artifacts are written to unique run directories.
 
-**Thin CLI:** `python scripts/benchmark_semantic_extraction.py --input data/scores/reference/debussy_clair-de-lune.musicxml [--window-size 2 --window-step 2 --repetitions 3 --warmup 1 --profile]`
-Uses `scripts._bootstrap`; orchestration lives in `experiments.score_understanding.benchmark`.
+**CLI:** `python scripts/analyze_score.py --input data/scores/reference/debussy_clair-de-lune.musicxml --timing-only [--window-size 2 --window-step 2 --repetitions 3 --warmup 1 --profile]`
+The CLI uses `scripts._bootstrap`; orchestration lives in `experiments.score_understanding.benchmark`.
 
 **Selection policy:** `logical_mode=starts_within`, `written_mode=starts_within`, rests via attack semantics, no hand filter. Carried-in sustains are not new attacks; written continuations use independent onset/duration rule; inherited staff/voice from chord continuations is preserved post-normalization; source ScoreIR is unchanged. Recorded in run metadata per window.
 

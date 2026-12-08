@@ -283,14 +283,19 @@ def _merge_sections_across_resolutions(primary_view: dict, companion_views: dict
     for group in groups:
         secs = [s for s, _ in group]
         res_keys = sorted({rk for _, rk in group})
-        # merged measure range
-        measure_starts = [s.get("region", {}).get("measure_start") for s in secs if isinstance(s.get("region", {}).get("measure_start"), int)]
-        measure_ends = [s.get("region", {}).get("measure_end") for s in secs if isinstance(s.get("region", {}).get("measure_end"), int)]
+        # The public region is the union at the requested primary resolution.
+        # Companion resolutions support/rank that candidate, but their wider
+        # windows must not silently expand the learner-facing selected span.
+        primary_sections = [s for s, key in group if key == primary_key]
+        display_secs = primary_sections or secs
+        # merged primary measure range
+        measure_starts = [s.get("region", {}).get("measure_start") for s in display_secs if isinstance(s.get("region", {}).get("measure_start"), int)]
+        measure_ends = [s.get("region", {}).get("measure_end") for s in display_secs if isinstance(s.get("region", {}).get("measure_end"), int)]
         min_start = min(measure_starts) if measure_starts else 0
         max_end = max(measure_ends) if measure_ends else min_start
         # measure_numbers union
         all_numbers: list[str] = []
-        for s in secs:
+        for s in display_secs:
             nums = s.get("region", {}).get("measure_numbers") or []
             all_numbers.extend([str(n) for n in nums])
             # also include measure_numbers at top-level
@@ -311,16 +316,16 @@ def _merge_sections_across_resolutions(primary_view: dict, companion_views: dict
             sorted_numbers = [str(i) for i in range(min_start + 1, max_end + 2)] if measure_starts else []
 
         # offsets
-        start_offsets = [_parse_offset(s.get("region", {}).get("start_offset")) for s in secs]
-        end_offsets = [_parse_offset(s.get("region", {}).get("end_offset")) for s in secs]
+        start_offsets = [_parse_offset(s.get("region", {}).get("start_offset")) for s in display_secs]
+        end_offsets = [_parse_offset(s.get("region", {}).get("end_offset")) for s in display_secs]
         start_offsets = [o for o in start_offsets if o is not None]
         end_offsets = [o for o in end_offsets if o is not None]
         min_off = min(start_offsets) if start_offsets else None
         max_off = max(end_offsets) if end_offsets else None
 
         # start_beat/end_beat similarly
-        start_beats = [_parse_offset(s.get("region", {}).get("start_beat")) for s in secs]
-        end_beats = [_parse_offset(s.get("region", {}).get("end_beat")) for s in secs]
+        start_beats = [_parse_offset(s.get("region", {}).get("start_beat")) for s in display_secs]
+        end_beats = [_parse_offset(s.get("region", {}).get("end_beat")) for s in display_secs]
         start_beats = [o for o in start_beats if o is not None]
         end_beats = [o for o in end_beats if o is not None]
         min_beat = min(start_beats) if start_beats else min_off
@@ -334,13 +339,13 @@ def _merge_sections_across_resolutions(primary_view: dict, companion_views: dict
                 position = None
 
         # build merged region payload (synthesize)
-        first_reg = secs[0].get("region", {}) if secs else {}
+        first_reg = display_secs[0].get("region", {}) if display_secs else {}
         score_id = first_reg.get("score_id")
         hand = first_reg.get("hand")
         label = f"Measures {sorted_numbers[0]}–{sorted_numbers[-1]}" if len(sorted_numbers) > 1 else f"Measures {sorted_numbers[0]}" if sorted_numbers else first_reg.get("label")
         merged_region = {
             "score_id": score_id,
-            "window_index": min((s.get("region", {}).get("window_index", 0) for s in secs if isinstance(s.get("region", {}).get("window_index"), int)), default=0),
+            "window_index": min((s.get("region", {}).get("window_index", 0) for s in display_secs if isinstance(s.get("region", {}).get("window_index"), int)), default=0),
             "measure_start": min_start,
             "measure_end": max_end,
             "measure_numbers": sorted_numbers,
@@ -378,7 +383,6 @@ def _merge_sections_across_resolutions(primary_view: dict, companion_views: dict
             per_res_detail[rk]["measure_ranges"] = [[s.get("region", {}).get("measure_start"), s.get("region", {}).get("measure_end")] for s in related]
 
         # primary representative
-        primary_sections = [s for s, k in group if k == primary_key]
         primary_rep = None
         primary_section_id = None
         representative_region = None

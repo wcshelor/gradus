@@ -142,7 +142,12 @@ class PieceCatalog:
         rec.revision = rev.revision
         return rec
 
-    def preanalyze(self, piece_id: str) -> PieceRecord:
+    def preanalyze(
+        self,
+        piece_id: str,
+        progress: Callable[[str, float], None] | None = None,
+    ) -> PieceRecord:
+        """Load (or reuse) a semantic bundle, optionally reporting sub-steps."""
         rec = self.load(piece_id)
         if rec.bundle is not None:
             return rec
@@ -157,7 +162,7 @@ class PieceCatalog:
                     return rec
             except Exception:
                 pass
-        bundle = build_semantic_bundle(rec.score)
+        bundle = build_semantic_bundle(rec.score, stage_callback=progress)
         rec.bundle = bundle
         try:
             cache_file.write_text(json.dumps({"revision": rec.revision, "bundle": bundle.to_dict()}))

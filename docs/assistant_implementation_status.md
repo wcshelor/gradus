@@ -2,17 +2,38 @@
 
 ## Current overall goal
 
-Prepare the integrated graph-to-practice AI piano teacher demo described in
-[assistant_demo_goal.md](assistant_demo_goal.md) for the next project meeting.
-The existing GUI and assistant are a baseline; they do not yet provide the full
-connected graph selection → highlighted score objects → multi-object rendered
-practice set → context-aware teacher flow. The next work should prioritize that
-vertical slice over adding unrelated assistant capabilities.
+Prepare the score-centered Clair de lune demo described in
+[assistant_demo_goal.md](assistant_demo_goal.md). The PDF is the main surface;
+the difficulty graph is secondary. Current score-first status and dependency
+order are tracked under Beads epic `gradus-ad2` and summarized in the
+[dashboard implementation plan](assistant_dashboard_implementation_plan.md).
 
-The ordered agent handoff and acceptance gates are in
-[assistant_dashboard_implementation_plan.md](assistant_dashboard_implementation_plan.md).
-Update that plan and this status file as each phase is verified; do not treat
-unverified stubs or aliases as completed integration.
+### Score-first demo status (verified 2026-12-01)
+
+| Area | Status | Evidence / remaining work |
+| --- | --- | --- |
+| MXL/MusicXML PDF rendering and measure geometry | **Complete** | `gradus.output.score_pdf`, CLI `scripts/render_score_pdf.py`, and [renderer contract](analysis/score_pdf_rendering.md). Beads `gradus-ad2.1` closed. |
+| Piece list, immediate score open, background analysis | **Complete** | Piece selection opens vector score pages immediately, keeps the matching PDF available, and starts or attaches to analysis. Beads `gradus-ad2.2` closed. |
+| Corner progress and interaction readiness | **Complete** | Real progress status; targets activate when analysis and geometry are both ready. Beads `gradus-ad2.3` closed. |
+| Clickable measure targets | **Complete** | Horizontal page-aware overlay consumes `gradus.measure_geometry.v1`, selects by canonical identity, spans both staves, and marks flagged passages subtly. Beads `gradus-ad2.4` closed. |
+| Horizontal focused practice view and animation | **Complete, live-reviewed** | Measure clicks open an animated, page-independent vector-measure strip with quieter neighboring measures, reduced-motion handling, keyboard close, and X. Source markings are reused from the cached score SVG. Reviewed in Chrome 152 at 1000×700 CSS px (DPR 2) on 2026-12-06. Beads `gradus-ad2.5` closed. |
+| Contiguous expansion and range navigation | **Complete, live-reviewed** | Edge plus controls extend the contiguous range; arrows shift the full range without changing its size and disable at piece boundaries. Selected cards now share one fitted height and stay inside the strip for one-, two-, and three-measure ranges, including the m.17–18 page boundary. Beads `gradus-ad2.6` closed. |
+| Return to prior score position and annotation preservation | **Complete, live-reviewed** | Closing restores the score viewport's horizontal and vertical offsets and never rebuilds the engraving. No learner-annotation store exists in this view yet, so annotation persistence is not exercised. Automated round-trip and layout tests live in `tests/unit/test_assistant_practice_focus.py`. Beads `gradus-ad2.7` closed. |
+| Difficult-passage end-to-end walkthrough | **Complete, live-reviewed** | Performed 2026-12-06 against the main-checkout demo (Chrome 152, 1000×700 CSS px, DPR 2). Verified library open, vector pages, analysis readiness, m.5/m.11 focus and cropping, mm.27–28 expansion, mm.17–18 page boundary, range shifts, m.1/m.72 endpoint disabling, Escape close, scroll restoration, and the flagged cue. Beads `gradus-ad2.8` closed. |
+
+The focused local host run on 2026-12-06 reported **835 passed, 5 skipped, 1
+failed**. The single failure is the pre-existing, unrelated
+`test_difficulty_overview.py::test_known_density_and_leap_peak_with_source_evidence`
+assertion about candidate-section bounds. The score UI tests, including the
+ad2.6/ad2.7 layout and restoration regressions, pass. Earlier sandbox socket
+errors are avoided by running the demo server on the host. Earlier Beads close
+notes record live browser verification for the PDF/progress integration and
+measure-target overlay. No commit was made as part of this status update.
+
+The full graph-to-practice AI teacher remains the longer-term product direction.
+The older milestones below document reusable foundations; they do not mean the
+score-centered practice transition, range controls, or restoration flow already
+exist.
 
 ## Milestone overview
 
@@ -368,3 +389,9 @@ GUI (G1-G5) implemented 2026-11-14; Phase 2 dashboard analysis payload implement
 - Tests: `tests/unit/test_assistant_dashboard_ui.py`,
   `tests/unit/test_assistant_analysis_progress.py`; existing GUI, start-up, and
   piece-library tests preserved.
+- Follow-up UX fix: the library/dashboard piece headers now show title and
+  composer only (no measure text). Demo entry points use
+  `scripts/_bootstrap.ensure_usable_python()` to restart under the repository
+  `.venv` when the launching interpreter has broken `expat` or missing
+  `partitura`, and analysis errors report an actionable message instead of the
+  raw XML-parser failure. Covered by `tests/unit/test_demo_interpreter_guard.py`.

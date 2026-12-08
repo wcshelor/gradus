@@ -9,10 +9,27 @@ Architecture:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 
 from gradus.normalize.schema import ScoreIR
+
+# Fixed sub-windows of the score-understanding stage, expressed as fractions of
+# that stage's own work. They follow the real number of sub-steps (detectors,
+# builders, passes), not elapsed time: a callback only fires when a named
+# sub-step has actually finished.
+SUB_STAGE_WINDOWS: dict[str, tuple[float, float]] = {
+    "events": (0.00, 0.02),
+    "tokens": (0.02, 0.25),
+    "gestures": (0.25, 0.40),
+    "objects": (0.40, 0.85),
+    "marking_spans": (0.85, 0.86),
+    "components": (0.86, 0.94),
+    "micro_moments": (0.94, 0.95),
+    "practice_structure": (0.95, 0.99),
+    "evidence_validation": (0.99, 1.00),
+}
 
 from .derived_tokens import derive_all
 from .event_table import build_event_table, event_table_to_dataframe, event_table_to_dicts
@@ -111,6 +128,7 @@ def build_semantic_bundle(
     *,
     include_rests: bool = True,
     stage_timings: dict[str, float] | None = None,
+    stage_callback: Callable[[str, float], None] | None = None,
 ) -> SemanticBundle:
     """Build full semantic bundle, optionally recording nested stage timings.
 
@@ -118,6 +136,10 @@ def build_semantic_bundle(
     each pipeline stage are recorded. Stages are nested within the total
     extraction time and must not be summed twice. Default (None) preserves
     existing behavior with no overhead.
+
+    ``stage_callback`` optionally receives (label, fraction) whenever a real
+    sub-step finishes; ``fraction`` is within this stage and stays between 0
+    and 1. It is never called by a timer, and costs nothing when omitted.
     """
     import time as _time
 
@@ -125,22 +147,42 @@ def build_semantic_bundle(
         if stage_timings is not None:
             stage_timings[name] = _time.monotonic() - start
 
+    def _report(name: str, label: str, fraction: float = 1.0) -> None:
+        if stage_callback is None:
+            return
+        floor, ceiling = SUB_STAGE_WINDOWS[name]
+        stage_callback(label, floor + (ceiling - floor) * min(1.0, max(0.0, fraction)))
+
     t0 = _time.monotonic() if stage_timings is not None else 0.0
     t = _time.monotonic() if stage_timings is not None else 0.0
     events = build_event_table(score, include_rests=include_rests)
     _stage("events", t)
+    _report("events", "Reading score events")
     t = _time.monotonic() if stage_timings is not None else 0.0
-    tokens = derive_all(events)
+    tokens = derive_all(
+        events,
+        stage_callback=lambda label, fraction: _report("tokens", label, fraction),
+    )
     _stage("tokens", t)
     t = _time.monotonic() if stage_timings is not None else 0.0
-    gestures = build_gestures(events, tokens)
+    gestures = build_gestures(
+        events,
+        tokens,
+        stage_callback=lambda label, fraction: _report("gestures", label, fraction),
+    )
     _stage("gestures", t)
     diagnostics: tuple[str, ...] = ()
     t = _time.monotonic() if stage_timings is not None else 0.0
     try:
         from .musical_objects import build_musical_objects as _build_objs
 
-        musical_objects = _build_objs(events, tokens, gestures, score)
+        musical_objects = _build_objs(
+            events,
+            tokens,
+            gestures,
+            score,
+            stage_callback=lambda label, fraction: _report("objects", label, fraction),
+        )
     except Exception as exc:
         musical_objects = []
         diagnostics = (f"musical_objects_error: {type(exc).__name__}: {exc}",)
@@ -150,6 +192,7 @@ def build_semantic_bundle(
     _, marking_diagnostics = build_marking_spans(events, score)
     diagnostics += marking_diagnostics
     _stage("marking_spans", t)
+    _report("marking_spans", "Mapping notation markings")
     score_id = str(score.source_path) if score.source_path is not None else score.title
     bundle = SemanticBundle(
         events=tuple(events),
@@ -166,9 +209,11 @@ def build_semantic_bundle(
 
         object_components = build_object_components(bundle)
         _stage("components", t)
+        _report("components", "Building object components")
         t2 = _time.monotonic() if stage_timings is not None else 0.0
         micro_moments = build_micro_moments(bundle, object_components)
         _stage("micro_moments", t2)
+        _report("micro_moments", "Building micro-moments")
         # recreate bundle with new layers — occurrence-aware
         bundle = SemanticBundle(
             events=bundle.events,
@@ -182,6 +227,7 @@ def build_semantic_bundle(
         )
     except Exception as exc:
         _stage("components", t)
+        _report("components", "Building object components")
         # conservative: keep bundle without components but add diagnostic
         bundle = SemanticBundle(
             events=bundle.events,
@@ -207,6 +253,7 @@ def build_semantic_bundle(
         passages, units = (), ()
         bundle = replace(bundle, diagnostics=bundle.diagnostics + (f"practice_structure_error: {type(exc).__name__}: {exc}",))
     _stage("practice_structure", t)
+    _report("practice_structure", "Grouping passages and practice units")
     # No legacy practice_chunks manufactured; retain empty tuple for historical payload compatibility
     bundle = replace(bundle, musical_passages=passages, practice_units=units, practice_chunks=())
     # Optional validation diagnostics (non-blocking)
@@ -218,6 +265,7 @@ def build_semantic_bundle(
     except Exception:
         pass
     _stage("evidence_validation", t)
+    _report("evidence_validation", "Validating evidence links")
     if stage_timings is not None:
         stage_timings["_total_stages"] = _time.monotonic() - t0
     return bundle

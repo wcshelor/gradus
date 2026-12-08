@@ -12,6 +12,7 @@ from gradus.app import assistant_server
 from gradus.assistant.analysis_progress import ANALYSIS_STAGES, AnalysisProgressTracker
 from gradus.assistant.analysis_runner import run_piece_analysis
 from gradus.assistant.piece_catalog import PieceCatalog
+from gradus.score_understanding import build_semantic_bundle
 
 SMALL_SCORE = Path("data/scores/reference/beethoven_bagatelle-a-major-op-119-no-10.musicxml")
 
@@ -51,9 +52,9 @@ class CountingCatalog:
         self.preanalyze_calls = 0
         self.load_calls = 0
 
-    def preanalyze(self, piece_id: str):
+    def preanalyze(self, piece_id: str, **kwargs):
         self.preanalyze_calls += 1
-        return self.inner.preanalyze(piece_id)
+        return self.inner.preanalyze(piece_id, **kwargs)
 
     def load(self, piece_id: str, progress=None):
         self.load_calls += 1
@@ -86,12 +87,13 @@ def test_stages_are_ordered_and_progress_is_monotonic():
         tracker.emit(ANALYSIS_STAGES[0], "completed")
 
 
-def test_active_stage_does_not_fabricate_percentage():
+def test_fast_setup_stages_do_not_advance_the_bar():
     tracker = AnalysisProgressTracker()
     assert tracker.emit("loading_score", "active").progress == 0.0
-    assert tracker.emit("loading_score", "completed").progress == 0.15
-    assert tracker.emit("normalizing_score", "active").progress == 0.15
-    assert tracker.emit("normalizing_score", "completed").progress == 0.30
+    assert tracker.emit("loading_score", "completed").progress == 0.0
+    assert tracker.emit("normalizing_score", "active").progress == 0.0
+    assert tracker.emit("normalizing_score", "completed").progress == 0.0
+    assert tracker.progress == 0.0
 
 
 def test_successful_analysis_reaches_completion_after_payload(small_catalog):
@@ -176,8 +178,72 @@ def test_stream_sends_structured_milestones_then_result(small_catalog, monkeypat
     assert events[-1]["data"]["analysis_run_id"] == next(iter(run_ids))
 
 
+def test_detail_events_move_bar_inside_the_active_stage_only():
+    tracker = AnalysisProgressTracker()
+    tracker.emit("loading_score", "completed")
+    tracker.emit("normalizing_score", "completed")
+    tracker.emit("score_understanding", "active")
+
+    first = tracker.report_detail("score_understanding", "Deriving leaps", 0.5)
+    assert first.status == "active"
+    assert first.progress == 0.35
+    assert first.message == "Deriving leaps"
+    assert tracker.report_detail("score_understanding", "Detecting texture", 0.9).progress == 0.63
+    assert tracker.report_detail("score_understanding", "old step", 0.1).progress == 0.63
+    finished = tracker.report_detail("score_understanding", "Grouping passages", 1.0)
+    assert finished.progress == 0.70
+    tracker.emit("score_understanding", "completed")
+    assert tracker.progress == 0.70
+    with pytest.raises(ValueError):
+        tracker.report_detail("score_understanding", "too late", 0.5)
+
+
+def test_fresh_analysis_reports_real_bundle_substeps(small_catalog):
+    tracker = AnalysisProgressTracker()
+    run_piece_analysis("bagatelle", catalog=small_catalog, tracker=tracker)
+    details = [
+        e for e in tracker.events
+        if e.stage == "score_understanding" and e.status == "active"
+        and e.message != "Analyzing musical objects…"
+    ]
+    assert len(details) > 10
+    assert all(0.0 < e.progress <= 0.70 for e in details)
+    assert [e.progress for e in details] == sorted(e.progress for e in details)
+    assert all(e.message for e in details)
+    assert details[0].progress > 0.0
+
+
+def test_fresh_analysis_reports_difficulty_substeps(small_catalog):
+    tracker = AnalysisProgressTracker()
+    run_piece_analysis("bagatelle", catalog=small_catalog, tracker=tracker)
+    details = [
+        e for e in tracker.events
+        if e.stage == "difficulty_calculation" and e.status == "active"
+        and e.message != "Calculating difficulty…"
+    ]
+    assert len(details) > 10
+    assert all(0.70 < e.progress <= 0.85 for e in details)
+    assert [e.progress for e in details] == sorted(e.progress for e in details)
+    assert any("Scoring difficulty features" in e.message for e in details)
+    assert tracker.events[-1].progress == 1.0
+
+
+def test_bundle_reports_substeps_without_skipping_or_reversing(small_catalog):
+    score = small_catalog.load("bagatelle").score
+    reported: list[tuple[str, float]] = []
+    build_semantic_bundle(score, stage_callback=lambda label, fraction: reported.append((label, fraction)))
+    assert sum(1 for label, _ in reported if label.startswith("Deriving ")) == 10
+    assert sum(
+        1 for label, _ in reported
+        if label.startswith("Grouping ") and label != "Grouping passages and practice units"
+    ) == 8
+    assert sum(1 for label, _ in reported if label.startswith("Detecting ")) == 26
+    assert [fraction for _, fraction in reported] == sorted(fraction for _, fraction in reported)
+    assert reported[-1][1] == 1.0
+
+
 def test_stream_failure_does_not_send_completion(small_catalog, monkeypatch):
-    def boom(piece_id):
+    def boom(piece_id, **kwargs):
         raise RuntimeError("bundle unavailable")
 
     monkeypatch.setattr(small_catalog, "preanalyze", boom)

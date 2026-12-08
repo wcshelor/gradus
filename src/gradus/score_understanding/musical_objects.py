@@ -10,6 +10,7 @@ where possible and falls back to direct ScoreEvent analysis.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import replace
 from fractions import Fraction
 from typing import Any
@@ -2541,59 +2542,77 @@ def build_musical_objects(
     tokens: list[DerivedToken],
     gestures: list[Gesture],
     score_ir: Any | None = None,
+    *,
+    stage_callback: Callable[[str, float], None] | None = None,
 ) -> list[MusicalObject]:
     """Build musical objects deterministically.
 
     Each detector is evidence-backed; objects with empty evidence are dropped.
     Deterministic sorting by (start_onset, object_id).
     Unique occurrence_id distinguishes each detected instance.
+
+    ``stage_callback`` is optional and reports (label, fraction) after each
+    real detector or semantic-policy pass finishes.
     """
     from .marking_spans import build_marking_spans
     marking_spans, _ = build_marking_spans(events, score_ir)
     _OCC_COUNTER[0] = 0
     all_objs: list[MusicalObject] = []
+    completed = 0
+    # 23 detectors + 3 semantic-policy passes. Reporting is one call per step.
+    total_steps = 26
+
+    def step(label: str) -> None:
+        nonlocal completed
+        completed += 1
+        if stage_callback is not None:
+            stage_callback(f"Detecting {label}", completed / total_steps)
+
+    def add(label: str, objects: list[MusicalObject]) -> None:
+        all_objs.extend(objects)
+        step(label)
 
     # Octave-doubled melody early — so leap suppression can use it
     octave_doubled = _detect_octave_doubled_melody(events, tokens, gestures)
-    all_objs.extend(octave_doubled)
+    add("octave-doubled melody", octave_doubled)
 
     # Slice 1 priority
-    all_objs.extend(_detect_scalar_runs(events, tokens, gestures, marking_spans=marking_spans))
-    all_objs.extend(_detect_melody_with_accompaniment(events, tokens, gestures, score_ir))
-    all_objs.extend(_detect_broken_arpeggiated(events, tokens, gestures))
-    all_objs.extend(_detect_alberti_bass(events, tokens, gestures, score_ir))
-    all_objs.extend(_detect_leap_to_chord_and_landing(events, tokens, gestures))
-    all_objs.extend(_detect_repeated_position_and_rhythm(events, tokens, gestures))
-    all_objs.extend(_detect_syncopation(events, tokens, gestures, score_ir))
-    all_objs.extend(_detect_melody_voicing_over_accompaniment(events, tokens, gestures, score_ir))
+    add("scalar runs", _detect_scalar_runs(events, tokens, gestures, marking_spans=marking_spans))
+    add("melody with accompaniment", _detect_melody_with_accompaniment(events, tokens, gestures, score_ir))
+    add("broken arpeggiation", _detect_broken_arpeggiated(events, tokens, gestures))
+    add("Alberti bass", _detect_alberti_bass(events, tokens, gestures, score_ir))
+    add("leap to chord", _detect_leap_to_chord_and_landing(events, tokens, gestures))
+    add("repeated position and rhythm", _detect_repeated_position_and_rhythm(events, tokens, gestures))
+    add("syncopation", _detect_syncopation(events, tokens, gestures, score_ir))
+    add("melody voicing over accompaniment", _detect_melody_voicing_over_accompaniment(events, tokens, gestures, score_ir))
 
     # Slice 2
-    all_objs.extend(_detect_stepwise_intervallic(events, tokens, gestures, marking_spans=marking_spans))
-    all_objs.extend(_detect_sequence(events, tokens, gestures))
-    all_objs.extend(_detect_repeated_note_melody(events, tokens, gestures))
-    all_objs.extend(_detect_chromatic_line(events, tokens, gestures))
-    all_objs.extend(_detect_ornamented_and_trill(events, tokens, gestures, score_ir))
+    add("stepwise intervallic motion", _detect_stepwise_intervallic(events, tokens, gestures, marking_spans=marking_spans))
+    add("sequences", _detect_sequence(events, tokens, gestures))
+    add("repeated notes", _detect_repeated_note_melody(events, tokens, gestures))
+    add("chromatic lines", _detect_chromatic_line(events, tokens, gestures))
+    add("ornaments and trills", _detect_ornamented_and_trill(events, tokens, gestures, score_ir))
 
     # Slice 3
-    all_objs.extend(_detect_waltz_and_oom_pah(events, tokens, gestures))
-    all_objs.extend(_detect_repeated_chord_accompaniment(events, tokens, gestures))
-    all_objs.extend(_detect_stride_pedal_tremolo(events, tokens, gestures))
-    all_objs.extend(_detect_texture_objects(events, tokens, gestures))
+    add("waltz and oom-pah", _detect_waltz_and_oom_pah(events, tokens, gestures))
+    add("repeated chord accompaniment", _detect_repeated_chord_accompaniment(events, tokens, gestures))
+    add("stride, pedal and tremolo", _detect_stride_pedal_tremolo(events, tokens, gestures))
+    add("texture", _detect_texture_objects(events, tokens, gestures))
 
     # Slice 4
-    all_objs.extend(_detect_physical(events, tokens, gestures))
+    add("physical patterns", _detect_physical(events, tokens, gestures))
 
     # Slice 5
-    all_objs.extend(_detect_rhythm_coordination(events, tokens, gestures, score_ir))
+    add("rhythm coordination", _detect_rhythm_coordination(events, tokens, gestures, score_ir))
 
     # Slice 6
-    all_objs.extend(_detect_expression(events, tokens, gestures, score_ir, prior_objects=all_objs))
+    add("expression", _detect_expression(events, tokens, gestures, score_ir, prior_objects=all_objs))
 
     # Single-hand multi-voice (needs comprehensive context, place after slices but before suppression)
-    all_objs.extend(_detect_single_hand_multi_voice(events, tokens, gestures))
+    add("single-hand multi-voice", _detect_single_hand_multi_voice(events, tokens, gestures))
 
     # Main-melody prior: strong heuristic for upper RH line, octave doubling, embedded inner voice
-    all_objs.extend(_detect_main_melody_prior(events, tokens, gestures, marking_spans=marking_spans))
+    add("main melody prior", _detect_main_melody_prior(events, tokens, gestures, marking_spans=marking_spans))
 
     # Suppress leap_to_chord inflation from octave doubling: remove leap objects overlapping octave runs
     # Include both early octave detector and main-melody prior octaves
@@ -2631,9 +2650,12 @@ def build_musical_objects(
 
     from .semantic_policy import refine_semantic_parts, attach_cross_hand_doubling
     all_objs = refine_semantic_parts(all_objs, events, marking_spans, _make_object, score=score_ir)
+    step("semantic parts")
     all_objs = attach_cross_hand_doubling(all_objs, events)
+    step("cross-hand doubling")
     from .semantic_policy import assign_bass_roles
     all_objs = assign_bass_roles(all_objs, events)
+    step("bass roles")
 
     # Filter empty evidence (already ensured) and sort deterministically
     filtered = [o for o in all_objs if o.evidence_event_ids]

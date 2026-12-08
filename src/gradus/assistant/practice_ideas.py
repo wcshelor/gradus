@@ -27,8 +27,18 @@ _ARPEGGIO_IDS = {
     "arpeggiated_accompaniment",
     "broken_chord_accompaniment",
     "arpeggiated",  # defensive
-    "repeated_chord_accompaniment",
 }
+# A component that merely restates a strict subset of a part's notes is not a
+# separate idea; the part's label is the head noun for those notes.
+_CONTAINED_COMPONENT_IDS = frozenset({"wide_broken_chord"})
+# Recurrence is a relation between occurrences, not an object identity. An
+# occurrence whose role is still unresolved stays detector evidence; it must not
+# become a learner-facing idea just because the same sonority recurs.
+_UNRESOLVED_ROLE_CAVEATS = frozenset({
+    "accompaniment_role_unresolved",
+    "role_unresolved",
+    "function_unresolved",
+})
 _SPECIFIC_ACCOMPANIMENT_IDS = {
     "alberti_bass",
     "waltz_bass",
@@ -54,6 +64,8 @@ _BROAD_LABELS = {
 
 def _as_dict(obj: Any) -> dict[str, Any]:
     if isinstance(obj, dict):
+        # dict(obj) already carries payload and caveats; they are needed for
+        # the unresolved-role gate and for debugging the selected idea.
         out = dict(obj)
         if "event_ids" not in out:
             ce = out.get("constituent_event_ids") or out.get("evidence_event_ids") or ()
@@ -67,7 +79,7 @@ def _as_dict(obj: Any) -> dict[str, Any]:
     for attr in (
         "occurrence_id", "catalog_id", "object_id", "kind", "label", "hand",
         "measure_numbers", "constituent_event_ids", "evidence_event_ids",
-        "context_event_ids", "confidence", "category",
+        "context_event_ids", "confidence", "category", "caveats", "payload",
     ):
         if hasattr(obj, attr):
             val = getattr(obj, attr)
@@ -86,6 +98,9 @@ def _as_dict(obj: Any) -> dict[str, Any]:
 def _is_supported_idea(obj: dict[str, Any]) -> bool:
     catalog_id = str(obj.get("catalog_id") or obj.get("object_id") or obj.get("kind") or "")
     category = str(obj.get("category") or "")
+    caveats = {str(c) for c in (obj.get("caveats") or ())}
+    if caveats & _UNRESOLVED_ROLE_CAVEATS:
+        return False
     if catalog_id in _BROAD_LABELS:
         return False
     if category == "texture" and catalog_id not in (_LEAP_IDS | _ARPEGGIO_IDS | _SPECIFIC_ACCOMPANIMENT_IDS | _SCALAR_OR_LEAP_IDS):
@@ -101,19 +116,110 @@ def _idea_kind(catalog_id: str) -> str:
     cid = catalog_id.lower()
     if "leap" in cid or "wide_broken" in cid:
         return "large_leap"
-    if "arpeggio" in cid or "broken_chord" in cid or "repeated_chord" in cid:
+    if "arpeggio" in cid or "broken_chord" in cid:
         return "arpeggio_figure"
     if "scalar" in cid:
         return "scalar_run"
     return "specific_accompaniment"
 
 
+def _event_ids(obj: dict[str, Any]) -> list[str]:
+    return [str(x) for x in (obj.get("event_ids") or obj.get("constituent_event_ids") or ())]
+
+
+def _family_key(obj: dict[str, Any]) -> tuple | None:
+    """Evidence-backed shape identity for instances of one figure.
+
+    Only payload shape descriptors can merge otherwise-distinct occurrences.
+    Without them, objects stay grouped by exact event membership.
+    """
+    payload = obj.get("payload") or {}
+    for field in ("interval_pattern", "pattern_descriptors"):
+        value = payload.get(field)
+        if not value:
+            continue
+        if isinstance(value, (list, tuple)):
+            flat: list[str] = []
+            for item in value:
+                if isinstance(item, (list, tuple)):
+                    flat.extend(str(x) for x in item)
+                else:
+                    flat.append(str(item))
+            return ("shape", field, tuple(flat))
+        return ("shape", field, str(value))
+    if payload.get("span") is not None:
+        return ("shape", "span", str(payload["span"]))
+    return None
+
+
 def _group_key(obj: dict[str, Any]) -> tuple:
     catalog_id = str(obj.get("catalog_id") or "")
     hand = obj.get("hand")
-    events = tuple(sorted(str(x) for x in (obj.get("event_ids") or obj.get("constituent_event_ids") or ())))
-    # Group only when exact same idea and exact same event membership.
-    return (catalog_id, hand, events)
+    family = _family_key(obj)
+    if family is not None:
+        return ("family", catalog_id, hand, family)
+    return ("exact", catalog_id, hand, tuple(sorted(_event_ids(obj))))
+
+
+def _drop_contained_components(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop components whose notes are a strict subset of a different part."""
+    memberships = [(o, set(_event_ids(o))) for o in candidates]
+    kept: list[dict[str, Any]] = []
+    for obj in candidates:
+        if str(obj.get("catalog_id") or "") not in _CONTAINED_COMPONENT_IDS:
+            kept.append(obj)
+            continue
+        ids = set(_event_ids(obj))
+        contained = any(
+            other is not obj
+            and str(other.get("catalog_id") or "") != str(obj.get("catalog_id") or "")
+            and ids and ids < other_ids
+            for other, other_ids in memberships
+        )
+        if not contained:
+            kept.append(obj)
+    return kept
+
+
+def _instance_note(group: dict[str, Any]) -> str:
+    """Describe distinct instances already held inside one idea family."""
+    instances = group.get("instances") or []
+    if len(instances) < 2:
+        return ""
+    measures: list[str] = []
+    for inst in instances:
+        for m in inst.get("measure_numbers") or ():
+            sm = str(m)
+            if sm not in measures:
+                measures.append(sm)
+    place = f" (m. {', '.join(measures[:3])})" if measures else ""
+    return f"{len(instances)} instances{place}"
+
+
+def _recurrence_note(groups: list[dict[str, Any]], target: dict[str, Any]) -> str:
+    """Sibling instances of the same figure within the presented object set.
+
+    Recurrence is a relation between occurrences: a modifier on the idea's
+    role/shape label, never a label in its own right. Only groups sharing the
+    catalog id and hand count as siblings, so unrelated matching sonorities
+    elsewhere in the piece cannot manufacture a local pattern claim.
+    """
+    family = [
+        g for g in groups
+        if g is not target
+        and g["catalog_id"] == target["catalog_id"]
+        and g["hand"] == target["hand"]
+    ]
+    if not family:
+        return ""
+    measures: list[str] = []
+    for g in family:
+        for m in g["measure_numbers"]:
+            sm = str(m)
+            if sm not in measures:
+                measures.append(sm)
+    place = f" (m. {', '.join(measures[:3])})" if measures else ""
+    return f"recurring ×{len(family) + 1}{place}"
 
 
 def select_practice_ideas(
@@ -125,30 +231,44 @@ def select_practice_ideas(
 
     Result keys:
     - ``ideas``: list of idea dicts with stable mapping to source occurrence IDs
-      and score-event IDs, plus color and rank.
+      and score-event IDs, plus color, rank, the constituent ``instances`` and
+      an optional ``recurrence_note``. Instances of the same evidence-backed
+      shape share one idea and one color. The label names the role/shape;
+      recurrence is appended as a modifier.
     - ``omitted_count``: number of qualifying candidates not shown.
     - ``message``: human-readable status (empty string when ideas found).
     """
     normalized = [_as_dict(o) for o in (objects or [])]
     candidates = [o for o in normalized if _is_supported_idea(o)]
+    candidates = _drop_contained_components(candidates)
 
-    # Group exact duplicates (same idea + same event membership).
+    # Group instances of one figure. An evidence-backed shape key lets distinct
+    # occurrences share a single idea; without one, require exact membership.
     groups: list[dict[str, Any]] = []
     seen_keys: dict[tuple, int] = {}
     for obj in candidates:
+        instance = {
+            "occurrence_id": str(obj.get("occurrence_id")),
+            "measure_numbers": list(obj.get("measure_numbers") or []),
+            "event_ids": _event_ids(obj),
+        }
         key = _group_key(obj)
         if key in seen_keys:
             idx = seen_keys[key]
-            groups[idx]["occurrence_ids"].append(str(obj.get("occurrence_id")))
-            # union event ids (already same, but keep stable)
-            evs = groups[idx]["event_ids"]
-            for e in (obj.get("event_ids") or ()):
-                if e not in evs:
-                    evs.append(e)
-            # confidence: max
+            group = groups[idx]
+            group["occurrence_ids"].append(instance["occurrence_id"])
+            group["instances"].append(instance)
+            for e in instance["event_ids"]:
+                if e not in group["event_ids"]:
+                    group["event_ids"].append(e)
+            known = {str(m) for m in group["measure_numbers"]}
+            for m in instance["measure_numbers"]:
+                if str(m) not in known:
+                    group["measure_numbers"].append(m)
+                    known.add(str(m))
             conf = float(obj.get("confidence", 0.0) or 0.0)
-            if conf > groups[idx]["confidence"]:
-                groups[idx]["confidence"] = conf
+            if conf > group["confidence"]:
+                group["confidence"] = conf
         else:
             seen_keys[key] = len(groups)
             groups.append({
@@ -157,8 +277,9 @@ def select_practice_ideas(
                 "kind": _idea_kind(str(obj.get("catalog_id") or "")),
                 "hand": obj.get("hand"),
                 "measure_numbers": list(obj.get("measure_numbers") or []),
-                "occurrence_ids": [str(obj.get("occurrence_id"))],
-                "event_ids": [str(x) for x in (obj.get("event_ids") or ())],
+                "occurrence_ids": [instance["occurrence_id"]],
+                "event_ids": list(instance["event_ids"]),
+                "instances": [instance],
                 "confidence": float(obj.get("confidence", 0.0) or 0.0),
                 "_sort": obj,
             })
@@ -189,6 +310,8 @@ def select_practice_ideas(
             "idea_id": f"idea_{i+1}",
             "rank": i + 1,
             "label": g["label"],
+            "recurrence_note": _instance_note(g) or _recurrence_note(groups, g),
+            "instances": g["instances"],
             "kind": g["kind"],
             "catalog_id": g["catalog_id"],
             "hand": g["hand"],

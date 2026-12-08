@@ -84,10 +84,10 @@ python scripts/analyze_score.py \
 ```
 
 ```sh
-python scripts/benchmark_semantic_extraction.py \
+python scripts/analyze_score.py \
   --input data/scores/reference/debussy_clair-de-lune.musicxml \
-  --window-size 2 --repetitions 1
-# (benchmark notation currently via analyze_score --object-notation; benchmark orchestration reuses source index)
+  --window-size 2 --repetitions 1 --timing-only
+# Benchmark orchestration is shared; timing-only mode disables reviews.
 ```
 
 Orchestration loads and normalizes once per repetition, builds a reusable `NotationSourceIndex`, reuses it for all windows/objects, and does not reload per object. No extra source parse, normalization, semantic extraction, or external MuseScore process per object.

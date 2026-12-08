@@ -1,15 +1,16 @@
-"""Start the local Gradus practice assistant web UI."""
+"""Start the polished, user-facing Gradus practice assistant demo."""
 from __future__ import annotations
 
 import argparse
 import subprocess
 
 try:
-    from scripts._bootstrap import add_repo_root_to_sys_path
+    from scripts._bootstrap import add_repo_root_to_sys_path, ensure_usable_python
 except ModuleNotFoundError:
-    from _bootstrap import add_repo_root_to_sys_path  # type: ignore
+    from _bootstrap import add_repo_root_to_sys_path, ensure_usable_python  # type: ignore
 
 add_repo_root_to_sys_path()
+ensure_usable_python()
 
 
 def _open_in_brave(url: str) -> None:
@@ -42,12 +43,14 @@ def main() -> None:
 
     from gradus.app.assistant_server import run_server
 
+    on_ready = None if args.no_open else _open_in_brave
+
     run_server(
         args.port,
         provider=args.provider,
         model=args.model,
         base_url=args.base_url,
-        on_ready=None if args.no_open else _open_in_brave,
+        on_ready=on_ready,
     )
 
 

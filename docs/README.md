@@ -13,6 +13,10 @@ Fingering import, learner-entered assignments, fingering-aware practice
 subdivisions, and later recommendation research are scoped separately in the
 [fingering support plan](analysis/fingering_support_implementation_plan.md);
 they are not part of the current demo acceptance gate.
+The proposed practice-track domain and its relationship to musical objects and
+optional fingering are described in the
+[practice tracks design](analysis/practice_tracks_design.md); no track routes
+or recommendation model are implemented by that design.
 
 `analysis/` contains detailed score/difficulty analysis methods, registries,
 evaluation and semantic documentation. The current semantic map is

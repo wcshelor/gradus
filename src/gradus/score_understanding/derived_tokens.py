@@ -9,6 +9,7 @@ Covers milestone 2:
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
@@ -28,19 +29,33 @@ def _events_by_hand(events: list[ScoreEvent], hand: str | None) -> list[ScoreEve
     return [e for e in events if e.hand == hand and not e.is_rest]
 
 
-def derive_all(events: list[ScoreEvent]) -> list[DerivedToken]:
-    """Derive tokens of all kinds. Sorted by start_onset."""
+def derive_all(
+    events: list[ScoreEvent],
+    *,
+    stage_callback: Callable[[str, float], None] | None = None,
+) -> list[DerivedToken]:
+    """Derive tokens of all kinds. Sorted by start_onset.
+
+    ``stage_callback`` is optional and reports (label, fraction) after each
+    real detector finishes; default callers pay no extra work.
+    """
+    steps = (
+        ("melodic intervals", _melodic_intervals),
+        ("harmonic simultaneities", _harmonic_simultaneities),
+        ("hand movements", _hand_movements),
+        ("leaps", _leaps),
+        ("repeated notes", _repeated_notes),
+        ("density spikes", _density_spikes),
+        ("register shifts", _register_shifts),
+        ("onset alignments", _onset_alignments),
+        ("chord shapes", _chord_shapes),
+        ("repeated patterns", _pattern_tokens),
+    )
     tokens: list[DerivedToken] = []
-    tokens.extend(_melodic_intervals(events))
-    tokens.extend(_harmonic_simultaneities(events))
-    tokens.extend(_hand_movements(events))
-    tokens.extend(_leaps(events))
-    tokens.extend(_repeated_notes(events))
-    tokens.extend(_density_spikes(events))
-    tokens.extend(_register_shifts(events))
-    tokens.extend(_onset_alignments(events))
-    tokens.extend(_chord_shapes(events))
-    tokens.extend(_pattern_tokens(events))
+    for index, (label, detector) in enumerate(steps, 1):
+        tokens.extend(detector(events))
+        if stage_callback is not None:
+            stage_callback(f"Deriving {label}", index / len(steps))
     # sort stable
     tokens.sort(key=lambda t: (t.start_onset, t.kind, t.hand or ""))
     # reassign ids ordered

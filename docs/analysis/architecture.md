@@ -60,3 +60,34 @@ confidence for inspection. Pitch-class membership is a conservative local
 hypothesis, not an inferred key, harmony function, fingering, or accompaniment
 role. Distinguishing arpeggiated accompaniment from a generic broken-chord
 figure remains a separate role-evidence decision.
+
+## Recurring sonorities: evidence, not object identity
+
+Recurrence is a relation between occurrences, not a kind of musical object.
+`repeated_chord_accompaniment` is retained by the detector as internal evidence
+only: it keeps exact source-event IDs, timing, confidence, the pitch set and the
+`accompaniment_role_unresolved` caveat. The detector groups matching pitch sets
+in one staff/voice across the whole score; it does not establish local
+recurrence, a repeated rhythmic profile, or an accompaniment role. Objects
+carrying an unresolved-role caveat are therefore excluded from learner-facing
+practice ideas and bubbles by `practice_ideas._is_supported_idea`, and no
+learner-facing "Repeating chord pattern" label is emitted.
+
+A practice idea is named by its role or shape (for example "Arpeggiated
+accompaniment"). Recurrence is appended only as a modifier — for example
+`recurring ×3 (m. 27)` — when distinct instances with the same catalog id and
+hand are present in the presented object set.
+
+Distinct instances of one figure share a single idea and one color when the
+detector supplies matching shape evidence (`interval_pattern`,
+`pattern_descriptors` or `span`) with the same catalog id and hand. The idea
+keeps each instance's exact occurrence ID, event IDs and measures in
+`instances`, and unions event IDs for notation highlighting. Without shape
+evidence, ideas still group only by exact event membership. A component such as
+`wide_broken_chord` whose notes are a strict subset of a different part's notes
+is dropped from the presentation so the part's role label remains the head noun.
+Enabling a resolved
+repeated-chord idea in future would require bounded local recurrence in one
+stream, a genuinely repeated rhythmic profile, a resolved musical role, and at
+least three chord members so that two-note dyads do not qualify. None of those
+conditions is currently enabled.

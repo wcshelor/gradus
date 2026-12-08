@@ -1,11 +1,11 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from scripts.serve_practice_demo import _open_in_brave
+from scripts.demo import _open_in_brave
 
 
 def test_open_in_brave_uses_exact_ready_url():
-    with patch("scripts.serve_practice_demo.subprocess.run") as run:
+    with patch("scripts.demo.subprocess.run") as run:
         run.return_value = SimpleNamespace(returncode=0, stdout="", stderr="")
         _open_in_brave("http://127.0.0.1:43210/")
 
@@ -18,7 +18,7 @@ def test_open_in_brave_uses_exact_ready_url():
 
 
 def test_open_in_brave_failure_is_nonfatal(capsys):
-    with patch("scripts.serve_practice_demo.subprocess.run") as run:
+    with patch("scripts.demo.subprocess.run") as run:
         run.return_value = SimpleNamespace(returncode=1, stdout="", stderr="not installed")
         _open_in_brave("http://127.0.0.1:8765/")
 

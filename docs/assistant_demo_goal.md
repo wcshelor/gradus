@@ -1,37 +1,69 @@
-# Current demo goal: an integrated AI piano teacher
+# Current demo goal: a score-centered piano practice workspace
 
-**Target:** a coherent demo ready to show at the next Gradus project meeting.
+**Target:** a polished, score-first Clair de lune demo that can grow into an
+integrated AI piano teacher. The score is the main surface; the difficulty graph
+supports navigation and explanation without leading the experience.
 
-**Status:** this is the current product goal, not a claim that the whole flow is
-already implemented. The existing local assistant GUI is the starting shell;
-the integrated graph-to-practice experience below is still the target.
+**Implementation status (2026-12-01):** the piece list, immediate PDF opening,
+background analysis progress, deterministic MXL/MusicXML PDF rendering,
+page-aware measure hit targets, and a first horizontal focused-view prototype
+are implemented. The focused view has contiguous range controls, boundary
+arrows, a flagged-passage cue, and close-to-origin scroll restoration. It still
+needs live browser review on the boundary and demo cases listed in
+`assistant_dashboard_implementation_plan.md` before the visual flow is marked
+verified. Beads `gradus-ad2.5`–`ad2.8` track that review and polish.
+See the [implementation status](assistant_implementation_status.md) and
+[dashboard implementation plan](assistant_dashboard_implementation_plan.md).
 
-## The experience
+## Main demo flow
 
-The user selects a piece and sees its difficulty graph. Clicking a graph moment
-selects that passage and brings its sheet music into view, with the relevant
-detected MusicalObjects highlighted by color. The user can select one or more
-objects. Gradus generates a notated practice sequence for that selection, and
-an always-available teacher panel can explain and guide the work.
+1. **Choose a piece.** Open to a list of pieces. Selecting one immediately
+   opens its readable, scrollable vector score pages and starts or resumes
+   analysis in the background. The matching PDF remains available from the
+   score toolbar.
+2. **Follow analysis.** A compact corner overlay shows the real percentage and
+   current stage. The score remains usable while analysis runs. Measure
+   interaction activates in place when analysis and matching geometry are
+   ready.
+3. **Select a measure.** Each measure is a vertical target spanning both hands.
+   Hover gives subtle feedback. Flagged difficult passages get a restrained
+   cue, while every measure remains selectable. Selection resolves through
+   canonical measure identity, including repeated printed labels and
+   system/page placements.
+4. **Enter focused practice.** The measure click transitions from the PDF into
+   a page-independent horizontal passage view. One measure is
+   selected initially; plus controls expand the selection by contiguous
+   neighbors. Arrows shift the whole range without changing its size and are
+   disabled at the piece ends. The selected range stays prominent while nearby
+   measures recede. The X returns to the prior PDF location.
+5. **Inspect and practise.** The focused view will host a breakdown of the
+   selected passage and, later, the Walkthrough Workshop. Its intended role is
+   to let a learner choose musical layers and practise them in context.
+6. **Ask the teacher.** The contextual chat should remain available from the
+   score and practice views, following the active piece, passage, selected
+   objects, and current exercise.
 
-The intended interaction is:
+The focused view is page-independent: the zoom-like transition is a visual
+bridge from the PDF into a long horizontal practice space, rather than a literal
+magnification constrained by PDF page boundaries. The current prototype uses
+the cached vector engraving to show the selected measures and dimmed neighbors;
+its edge controls expand contiguously, while arrows shift the complete range
+without changing its length. X or Escape returns to the saved score scroll
+position. Learner annotations are not yet stored by this view, though source
+markings remain present because it reuses the same engraved page SVGs.
 
-1. **Find a moment.** Show the piece-level difficulty graph. Clicking a peak or
-   a point selects its exact score region and identifies which graph signals
-   contributed there.
-2. **See the music.** Show the selected passage below the graph. Color-code the
-   detected objects relevant to that region, preserving their complete musical
-   grouping even when they cross staves or barlines. Selecting an object makes
-   it part of the practice selection; multiple objects can be selected.
-3. **Practise the selection.** Generate an exercise set grounded in the chosen
-   object or combination. For multiple objects, the default progression should
-   work on each separately, combine related objects or transitions gradually,
-   then return to the source passage. Each step should show rendered notation
-   and explain what it targets.
-4. **Talk with the teacher.** Keep a teacher panel visible beside the score and
-   exercises on desktop, collapsible on narrow screens. It follows the selected
-   section, selected objects, current exercise, and the user's stated goal or
-   feedback without making the user repeat that context.
+## Scope boundaries
+
+- The graph remains important, but the graph button's placement and measure
+  hover preview are later polish. The current score toolbar still exposes the
+  graph view.
+- The full Walkthrough Workshop, layer-selection progression, and fingering
+  entry or recommendations are future work. Preserve existing source and
+  learner annotations when returning to the score; do not infer fingerings
+  from score notation.
+- The first polished walkthrough should use flagged difficult passages in
+  Clair de lune, especially the reviewed cases in mm. 11–12 and 27–28. The demo
+  does not need every object family or the complete pedagogy flow finished.
 
 The teacher should help the user become their own coach: offer concrete things
 to listen for, ask what they noticed, and suggest a next step. For example, it
@@ -81,43 +113,56 @@ Use the current Clair de lune review cases to make the demo specific:
 These are focused demonstration cases, not a requirement that every object
 family or measure in the whole piece be finished before the meeting.
 
-## Ready-to-show checklist
+## Current implementation checklist
 
-- [ ] The demo loads the piece, displays the difficulty graph, and lets the user
-      select a graph moment.
-- [ ] The selected region and its score notation stay synchronized; relevant
-      MusicalObjects are color-coded and individually selectable.
-- [ ] Selecting multiple objects creates a practice progression that addresses
-      them separately and then combines them where their score relationship
-      supports it.
-- [ ] Each exercise is rendered as notation, linked to the selected source
-      objects, and accompanied by a short explanation of its purpose.
-- [ ] The teacher remains available during practice and responds using the
-      current section, object selection, and exercise step as context.
-- [ ] The teacher gives useful self-listening prompts and labels uncertainty;
-      it does not claim to evaluate unheard performance.
-- [ ] Computed score signals, detected objects, assistant suggestions, and
-      learner self-reports are visibly distinguishable.
-- [ ] The two demonstration passages above work reliably in the meeting flow.
+- [x] Piece list is the first screen; selecting a piece opens its PDF and starts
+      or attaches to analysis in the background.
+- [x] MXL/MusicXML renders to a deterministic PDF with revision-bound measure
+      geometry.
+- [x] Corner progress uses real analysis status and does not block PDF reading.
+- [x] After analysis, measure targets span both staves, stay aligned to PDF page
+      geometry, and use subtle hover and flagged-passage cues.
+- [x] Clicking a measure transitions into the continuous horizontal practice
+      view with quieter neighboring measures and a close-to-origin action.
+- [x] Contiguous range expansion, fixed-size range navigation, and disabled
+      arrows at the piece boundaries work in that view.
+- [x] Close restores the same score position and preserves source score
+      notation.
+- [ ] The difficult-passage walkthrough is verified end to end on the current
+      Clair de lune score.
+
+## GUI and analysis boundary
+
+The score GUI owns presentation state: the focused range, carousel framing,
+transition, hover/focus feedback, and the score viewport's return position. It
+consumes the revision-bound `gradus.measure_geometry.v1` page placements and
+the existing analysis readiness/progress events. Canonical passage selection
+and musical-object/difficulty payloads remain server responsibilities; the GUI
+does not calculate difficulty, infer object identity, or infer fingerings. The
+range view currently shows engraved score crops and a flagged-passage cue. The
+color-coded object breakdown, lesson progression, contextual chat placement,
+and learner annotation persistence remain separate follow-up work.
+
+The broader product checklist remains: color-coded selectable musical objects,
+object-conditioned practice progression, rendered exercises, contextual teacher
+chat, useful self-listening prompts, and clear separation between score facts,
+detector interpretations, suggestions, and learner reports.
 
 ## Implementation direction
 
-1. Extend the shared analysis view so numeric traces/hotspots and semantic
-   objects refer to the same score revision and exact score regions.
-2. Add graph-to-score selection and object overlays to the current assistant UI.
-3. Add multi-object selection and a structured practice-plan representation;
-   render only validated, supported exercise transformations.
-4. Make the teacher panel consume the current workspace state and guide
-   reflection through the exercise sequence.
-5. Polish and rehearse the two passage flows above; keep unsupported or
-   unverified capabilities visible as such.
+The score-first flow and its acceptance gates are tracked under Beads epic
+`gradus-ad2`. The current sequence is PDF/geometry → immediate score opening
+and progress → measure targets → horizontal practice transition → contiguous
+range controls and score restoration → difficult-passage walkthrough. After
+that visual flow is reliable, continue the broader graph/object/practice/chat
+integration described above. Keep unsupported or unverified capabilities
+visible as such.
 
 The concrete, ordered agent work is tracked in the
 [dashboard implementation plan](assistant_dashboard_implementation_plan.md).
 
-The current repository has the assistant service/UI baseline, score-object
-analysis, difficulty graph/report code, and early practice/notation components.
-The main integration work is connecting those capabilities into this single
-interactive flow. See [assistant implementation status](assistant_implementation_status.md)
-for the current component inventory and [the architecture plan](assistant_architecture_plan.md)
+The repository has the assistant service/UI, score-object analysis, difficulty
+graph/report code, and early practice/notation components. See
+[assistant implementation status](assistant_implementation_status.md) for what
+is currently verified and [the architecture plan](assistant_architecture_plan.md)
 for the system boundaries.

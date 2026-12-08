@@ -23,10 +23,11 @@ ANALYSIS_STAGES: tuple[str, ...] = (
     "complete",
 )
 
-# Percentage reached when the corresponding stage finishes. These are stage
-# boundaries, not a timer: no intermediate values are invented for work in
-# progress.
-STAGE_BOUNDARIES: tuple[float, ...] = (0.15, 0.30, 0.55, 0.80, 0.95, 1.0)
+# Percentage reached when the corresponding stage finishes. Loading and
+# normalization finish almost instantly, so they carry no percentage at all;
+# the bar only starts moving with real analysis work. Boundaries are not a
+# timer: no intermediate values are invented for work in progress.
+STAGE_BOUNDARIES: tuple[float, ...] = (0.00, 0.00, 0.70, 0.85, 0.95, 1.0)
 
 STAGE_LABELS: dict[str, str] = {
     "loading_score": "Loading score",
@@ -106,6 +107,47 @@ class AnalysisProgressTracker:
     def events(self) -> tuple[AnalysisProgressEvent, ...]:
         with self._lock:
             return tuple(self._events)
+
+    def report_detail(self, stage: str, label: str, fraction: float) -> AnalysisProgressEvent:
+        """Report a real sub-step finished inside the currently active stage.
+
+        ``fraction`` is the share of this stage's own work that has actually
+        completed (0.0-1.0). It is mapped strictly inside the stage's boundary
+        window, so the bar only moves for work that happened, never on a timer.
+        """
+        if stage not in self.stages:
+            raise ValueError(f"unknown analysis stage: {stage}")
+        index = self.stages.index(stage)
+        bounded = min(1.0, max(0.0, float(fraction)))
+        floor = self.boundaries[index - 1] if index else 0.0
+        ceiling = self.boundaries[index]
+        with self._lock:
+            if (
+                stage != self._active_stage
+                or index >= len(self.stages) - 1
+                or (self._events and self._events[-1].status != "active")
+            ):
+                raise ValueError(f"cannot report detail for a finished or final stage: {stage}")
+            progress = round(
+                max(self._progress, min(ceiling, floor + (ceiling - floor) * bounded)),
+                6,
+            )
+            event = AnalysisProgressEvent(
+                run_id=self.run_id,
+                stage=stage,
+                stage_index=index,
+                stage_count=len(self.stages),
+                stages=self.stages,
+                status="active",
+                progress=progress,
+                message=label,
+            )
+            self._progress = progress
+            self._events.append(event)
+            listener = self._on_emit
+        if listener is not None:
+            listener(event)
+        return event
 
     def emit(
         self,
